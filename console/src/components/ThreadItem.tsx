@@ -1,4 +1,6 @@
 import { Spinner, Text } from "@servicetitan/anvil2";
+import { parseAgentMessages } from "../agentMessage";
+import { splitTaskNotifications } from "../taskNotification";
 import { fullTime, relativeTime } from "../time";
 import type { HubQuestion, TranscriptItem } from "../types";
 import CopyButton from "./CopyButton";
@@ -72,10 +74,35 @@ export default function ThreadItem({ item, pending, onChanged }: {
       </div>
     );
   }
+  const agent = item.role === "user" ? parseAgentMessages(item.text) : null;
+  if (agent) {
+    return (
+      <div className="msg msg-agent msg-agent-message">
+        <MessageTime at={item.at} />
+        {agent.messages.map((m, i) => (
+          <section key={i} aria-label={m.label}>
+            <div className="msg-agent-label">{m.label}</div>
+            <Markdown text={m.body} />
+          </section>
+        ))}
+        <details className="msg-task-notification">
+          <summary>Original message</summary>
+          <pre>{item.text}</pre>
+        </details>
+        <CopyButton text={item.text} />
+      </div>
+    );
+  }
+  const segments = splitTaskNotifications(item.text);
   return (
     <div className={item.role === "user" ? "msg msg-user" : "msg msg-agent"}>
       <MessageTime at={item.at} />
-      <Markdown text={item.text} />
+      {segments ? segments.map((seg, i) => seg.kind === "text" ? <Markdown key={i} text={seg.text} /> : (
+        <details key={i} className="msg-task-notification">
+          <summary>{seg.line}</summary>
+          <pre>{seg.raw}</pre>
+        </details>
+      )) : <Markdown text={item.text} />}
       <CopyButton text={item.text} />
     </div>
   );

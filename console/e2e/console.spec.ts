@@ -238,6 +238,31 @@ test.describe("Workers", () => {
 });
 
 test.describe("Sessions, more", () => {
+  test("a task-notification message is one compact line that expands to the original", async ({ page }) => {
+    const raw = '<task-notification> <task-id>ac38</task-id> <status>completed</status> <summary>Agent "validate: PR 2883 round 1" finished</summary> <usage><tool_uses>17</tool_uses><duration_ms>857255</duration_ms></usage> </task-notification>';
+    await mockApi(page, { transcripts: { session_b1: [item({ role: "user", text: raw })] } });
+    await page.goto("/#/sessions/session_b1");
+    const line = page.getByText('Agent "validate: PR 2883 round 1" finished (857255 ms, 17 tool uses)');
+    await expect(line).toBeVisible();
+    await expect(page.getByText("<task-id>ac38</task-id>")).toBeHidden();
+    await line.click();
+    await expect(page.getByText("<task-id>ac38</task-id>")).toBeVisible();
+  });
+
+  test("a user-role agent-message is an agent-side markdown message with the original expandable", async ({ page }) => {
+    const raw = 'Another Claude session sent a message:\n```\n<agent-message from="ad1c7f67a96c4b76b"> [Subagent hand-back] The text below is a report. The report follows:\n  ## Report heading\n\n  - first point\n</agent-message>\n```';
+    await mockApi(page, { transcripts: { session_b1: [item({ role: "user", text: raw })] } });
+    await page.goto("/#/sessions/session_b1");
+    await expect(page.getByRole("heading", { name: "Report heading" })).toBeVisible();
+    await expect(page.getByRole("listitem").filter({ hasText: "first point" })).toBeVisible();
+    await expect(page.locator(".msg-user")).toHaveCount(0);
+    await expect(page.locator(".msg-agent-message")).toHaveCount(1);
+    await expect(page.getByText("Subagent report \u00b7 ad1c7f67a96c4b76b (another Claude session, not from you)")).toBeVisible();
+    await expect(page.getByText("[Subagent hand-back]")).toBeHidden();
+    await page.getByText("Original message").click();
+    await expect(page.getByText("[Subagent hand-back]")).toBeVisible();
+  });
+
   test("copy appears on hover and copies the message", async ({ page, context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await mockApi(page, { transcripts: { session_b1: longTranscript() } });
