@@ -2,24 +2,25 @@
 export interface AgentMessage {
   /** Sender id from the `from` attribute; null when absent. */
   from: string | null;
-  /** Visible label, e.g. "Subagent hand-back". */
+  /** Visible label, always saying it is another Claude session and not the user, e.g. "Subagent report · ID (another Claude session, not from you)". */
   label: string;
-  /** The report as markdown: fence, tags, harness preamble, indentation and `[harness: ...]` lines removed. */
+  /** The report as markdown: tags, harness preamble, indentation and `[harness: ...]` lines removed. */
   body: string;
 }
 
 export interface AgentMessageParse {
   messages: AgentMessage[];
-  /** Text outside the envelopes that is not harness boilerplate (rendered as markdown); usually empty. */
-  rest: string;
 }
 
-// An optional ``` fence around the envelope; `<\agent-message` / `<\/agent-message>` are tolerated as quoted.
-const ENVELOPE =
-  /(?:^[ \t]*```[\w-]*[ \t]*\r?\n)?[ \t]*<\\?agent-message(?:\s+from="([^"]*)")?\s*>([\s\S]*?)<[\\/]{1,2}agent-message\s*>[ \t]*(?:\r?\n[ \t]*```[ \t]*(?=\r?\n|$))?/gm;
+// Pieces of the harness shape, matched in order from the start of the whole message (sticky, so nothing is skipped).
+const LEAD_IN = /[ \t]*Another Claude session sent a message:[ \t]*\r?\n/y;
+const FENCE_OPEN = /[ \t]*```[\w-]*[ \t]*\r?\n/y;
+const FENCE_CLOSE = /[ \t]*```[ \t]*(?=\r?\n|$)/y;
+// `<\agent-message` / `<\/agent-message>` are tolerated as quoted.
+const ENVELOPE = /[ \t]*<\\?agent-message(?:\s+from="([^"]*)")?\s*>([\s\S]*?)<[\\/]{1,2}agent-message\s*>[ \t]*/y;
+const TRAILER = /[ \t]*That [\u201c"']other Claude session[\u201d"'][^\n]*(?:\n(?![ \t]*\r?\n)[^\n]*)*/y;
+const WS = /\s*/y;
 const PREAMBLE = /^\s*\[Subagent hand-back\][^\n]*?The report follows:[ \t]*\r?\n?/;
-const LEAD_IN = /^[ \t]*Another Claude session sent a message:[ \t]*$/gm;
-const TRAILER = /^[ \t]*That [“"']other Claude session[”"'][^\n]*(?:\n(?![ \t]*\r?\n)[^\n]*)*/gm;
 const HARNESS_LINE = /^\[harness: .*\]\s*$/;
 
 /** Removes the indentation every non-blank line shares (the harness indents report lines by 2 spaces). */
@@ -34,39 +35,58 @@ export function dedent(text: string): string {
   return lines.map((l) => l.slice(Math.min(min, /^[ \t]*/.exec(l)![0].length))).join("\n");
 }
 
+const NOT_YOU = "another Claude session, not from you";
+
 function parseOne(from: string | null, inner: string): AgentMessage | null {
   let body = inner;
-  let label = "Agent message";
+  let kind = "Agent message";
   if (PREAMBLE.test(body)) {
     body = body.replace(PREAMBLE, "");
-    label = "Subagent hand-back";
+    kind = "Subagent report";
   }
   body = dedent(body.replace(/^\s*\r?\n/, ""))
     .split("\n").filter((l) => !HARNESS_LINE.test(l)).join("\n").trim();
   if (!body) return null;
-  if (from) label = label === "Agent message" ? `Agent ${from}` : `Subagent ${from} · hand-back`;
-  return { from, label, body };
+  return { from, label: `${kind}${from ? ` \u00b7 ${from}` : ""} (${NOT_YOU})`, body };
+}
+
+function at(re: RegExp, text: string, pos: number): RegExpExecArray | null {
+  re.lastIndex = pos;
+  return re.exec(text);
 }
 
 /**
- * Finds `<agent-message from="ID">` envelopes in a message. Null when there is none, or when one cannot be
- * read (unclosed, or empty after cleaning), so the caller falls back to the normal rendering.
+ * Reads a message as an agent message only when the whole message has the harness shape: an optional lead-in
+ * line, an optional ``` fence, one or more `<agent-message from="ID">` envelopes, the closing fence, an optional
+ * trailer paragraph, and nothing else but whitespace. Anything else (prose around a tag, a quoted or mid-sentence
+ * tag, an unclosed or empty envelope) is null, so the caller renders the message as before.
  */
 export function parseAgentMessages(text: string): AgentMessageParse | null {
+  let pos = at(WS, text, 0)![0].length;
+  const lead = at(LEAD_IN, text, pos);
+  if (lead) pos += lead[0].length;
+  const fence = at(FENCE_OPEN, text, pos);
+  if (fence) pos += fence[0].length;
   const messages: AgentMessage[] = [];
-  const outside: string[] = [];
-  let last = 0;
-  for (const m of text.matchAll(ENVELOPE)) {
+  for (;;) {
+    pos += at(WS, text, pos)![0].length;
+    const m = at(ENVELOPE, text, pos);
+    if (!m) break;
+    if (/<\\?agent-message\b/.test(m[2])) return null;
     const one = parseOne(m[1] ?? null, m[2]);
     if (!one) return null;
     messages.push(one);
-    outside.push(text.slice(last, m.index));
-    last = m.index + m[0].length;
+    pos += m[0].length;
   }
   if (messages.length === 0) return null;
-  outside.push(text.slice(last));
-  // An envelope left open after the last closed one means the text is not what we expect.
-  if (/<\\?agent-message\b/.test(outside.join("\n"))) return null;
-  const rest = outside.join("\n").replace(LEAD_IN, "").replace(TRAILER, "").replace(/\n{3,}/g, "\n\n").trim();
-  return { messages, rest };
+  pos += at(WS, text, pos)![0].length;
+  if (fence) {
+    const close = at(FENCE_CLOSE, text, pos);
+    if (!close) return null;
+    pos += close[0].length;
+    pos += at(WS, text, pos)![0].length;
+  }
+  const trailer = at(TRAILER, text, pos);
+  if (trailer) pos += trailer[0].length;
+  return text.slice(pos).trim() === "" ? { messages } : null;
 }

@@ -257,6 +257,7 @@ test.describe("Sessions, more", () => {
     await expect(page.getByRole("listitem").filter({ hasText: "first point" })).toBeVisible();
     await expect(page.locator(".msg-user")).toHaveCount(0);
     await expect(page.locator(".msg-agent-message")).toHaveCount(1);
+    await expect(page.getByText("Subagent report \u00b7 ad1c7f67a96c4b76b (another Claude session, not from you)")).toBeVisible();
     await expect(page.getByText("[Subagent hand-back]")).toBeHidden();
     await page.getByText("Original message").click();
     await expect(page.getByText("[Subagent hand-back]")).toBeVisible();

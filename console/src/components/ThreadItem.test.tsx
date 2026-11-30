@@ -40,11 +40,16 @@ describe("ThreadItem agent messages", () => {
     const bubble = container.firstElementChild!;
     expect(bubble).toHaveClass("msg-agent");
     expect(bubble).not.toHaveClass("msg-user");
-    expect(screen.getByText("Subagent ad1c7f67a96c4b76b \u00b7 hand-back")).toBeInTheDocument();
+    expect(screen.getByText("Subagent report \u00b7 ad1c7f67a96c4b76b (another Claude session, not from you)")).toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "Done" })).toBeInTheDocument();
     expect(container.querySelectorAll(".md li")).toHaveLength(2);
     expect(container.querySelector(".md pre")).toBeNull();
     expect(container.querySelector("details pre")?.textContent).toBe(raw);
+  });
+  it("keeps a user message that quotes the tag as a normal user message", () => {
+    const item = { key: "k", kind: "message", role: "user", text: 'see <agent-message from="a">x</agent-message> above' } as never;
+    const { container } = render(<ThreadItem item={item} pending={[]} onChanged={() => {}} />);
+    expect(container.firstElementChild).toHaveClass("msg-user");
   });
   it("keeps an unclosed envelope as a normal user message", () => {
     const item = { key: "k", kind: "message", role: "user", text: '<agent-message from="a"> oops' } as never;

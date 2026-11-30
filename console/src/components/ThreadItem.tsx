@@ -85,7 +85,6 @@ export default function ThreadItem({ item, pending, onChanged }: {
             <Markdown text={m.body} />
           </section>
         ))}
-        {agent.rest && <Markdown text={agent.rest} />}
         <details className="msg-task-notification">
           <summary>Original message</summary>
           <pre>{item.text}</pre>
