@@ -1,4 +1,5 @@
 import { Spinner, Text } from "@servicetitan/anvil2";
+import { parseAgentMessages } from "../agentMessage";
 import { splitTaskNotifications } from "../taskNotification";
 import { fullTime, relativeTime } from "../time";
 import type { HubQuestion, TranscriptItem } from "../types";
@@ -70,6 +71,26 @@ export default function ThreadItem({ item, pending, onChanged }: {
             <ul className="msg-options">{q.options.map((o) => <li key={o.label}>{o.label}</li>)}</ul>
           </div>
         ))}
+      </div>
+    );
+  }
+  const agent = item.role === "user" ? parseAgentMessages(item.text) : null;
+  if (agent) {
+    return (
+      <div className="msg msg-agent msg-agent-message">
+        <MessageTime at={item.at} />
+        {agent.messages.map((m, i) => (
+          <section key={i} aria-label={m.label}>
+            <div className="msg-agent-label">{m.label}</div>
+            <Markdown text={m.body} />
+          </section>
+        ))}
+        {agent.rest && <Markdown text={agent.rest} />}
+        <details className="msg-task-notification">
+          <summary>Original message</summary>
+          <pre>{item.text}</pre>
+        </details>
+        <CopyButton text={item.text} />
       </div>
     );
   }

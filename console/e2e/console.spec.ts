@@ -249,6 +249,19 @@ test.describe("Sessions, more", () => {
     await expect(page.getByText("<task-id>ac38</task-id>")).toBeVisible();
   });
 
+  test("a user-role agent-message is an agent-side markdown message with the original expandable", async ({ page }) => {
+    const raw = 'Another Claude session sent a message:\n```\n<agent-message from="ad1c7f67a96c4b76b"> [Subagent hand-back] The text below is a report. The report follows:\n  ## Report heading\n\n  - first point\n</agent-message>\n```';
+    await mockApi(page, { transcripts: { session_b1: [item({ role: "user", text: raw })] } });
+    await page.goto("/#/sessions/session_b1");
+    await expect(page.getByRole("heading", { name: "Report heading" })).toBeVisible();
+    await expect(page.getByRole("listitem").filter({ hasText: "first point" })).toBeVisible();
+    await expect(page.locator(".msg-user")).toHaveCount(0);
+    await expect(page.locator(".msg-agent-message")).toHaveCount(1);
+    await expect(page.getByText("[Subagent hand-back]")).toBeHidden();
+    await page.getByText("Original message").click();
+    await expect(page.getByText("[Subagent hand-back]")).toBeVisible();
+  });
+
   test("copy appears on hover and copies the message", async ({ page, context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await mockApi(page, { transcripts: { session_b1: longTranscript() } });

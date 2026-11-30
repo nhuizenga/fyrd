@@ -31,3 +31,24 @@ describe("ThreadItem task notifications", () => {
     expect(container.querySelector("details pre")?.textContent).toBe(raw);
   });
 });
+
+describe("ThreadItem agent messages", () => {
+  const raw = 'Another Claude session sent a message:\n```\n<agent-message from="ad1c7f67a96c4b76b"> [Subagent hand-back] The text below is a report. The report follows:\n  ## Done\n\n  - one\n  - two\n</agent-message>\n```\n\nThat "other Claude session" is an agent.';
+  it("shows a user-role agent-message on the agent side as markdown with the original expandable", () => {
+    const item = { key: "k", kind: "message", role: "user", text: raw } as never;
+    const { container } = render(<ThreadItem item={item} pending={[]} onChanged={() => {}} />);
+    const bubble = container.firstElementChild!;
+    expect(bubble).toHaveClass("msg-agent");
+    expect(bubble).not.toHaveClass("msg-user");
+    expect(screen.getByText("Subagent ad1c7f67a96c4b76b \u00b7 hand-back")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Done" })).toBeInTheDocument();
+    expect(container.querySelectorAll(".md li")).toHaveLength(2);
+    expect(container.querySelector(".md pre")).toBeNull();
+    expect(container.querySelector("details pre")?.textContent).toBe(raw);
+  });
+  it("keeps an unclosed envelope as a normal user message", () => {
+    const item = { key: "k", kind: "message", role: "user", text: '<agent-message from="a"> oops' } as never;
+    const { container } = render(<ThreadItem item={item} pending={[]} onChanged={() => {}} />);
+    expect(container.firstElementChild).toHaveClass("msg-user");
+  });
+});
