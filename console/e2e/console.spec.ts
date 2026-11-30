@@ -176,6 +176,7 @@ test.describe("Sessions", () => {
     await page.goto("/#/sessions/session_b2");
     const card = page.getByRole("region", { name: "Question waiting for you" });
     await expect(card.getByRole("button", { name: "Markdown" })).toBeVisible();
+    await expect(card.getByText("Plain text that renders anywhere")).toBeVisible();
     await expect(card.getByLabel("Your answer")).toHaveCount(0);
     await card.getByRole("button", { name: "Other" }).click();
     await card.getByLabel("Your answer").fill("reStructuredText");
