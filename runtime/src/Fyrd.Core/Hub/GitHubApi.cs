@@ -65,7 +65,8 @@ public sealed class GitHubApi(GitHubToken token, HttpClient http, IGitHubClient 
     /// <summary>
     /// Maps the listing: the light <c>all</c> alias joined with the heavy <c>open</c> alias by URL. Entries without a plain PR
     /// URL or a head branch are skipped. Only the 5 most recently updated open PRs carry the check rollup; the rest are
-    /// marked <see cref="PullRequestHead.Partial"/> and an owned one is read on its own (see <see cref="OwnedPullRequests"/>).
+    /// marked <see cref="PullRequestHead.Partial"/> and the owned ones are read in batches (<see cref="GetManyAsync"/>, see
+    /// <see cref="OwnedPullRequests"/>).
     /// Measured on dotnet/runtime against GitHub's ~10s limit: 50 open always 502s, 20 runs 7-9s and sometimes 504s, 10 runs
     /// 4-8s, 5 runs 2-3s. Resolving rollups and mergeability is what is slow; the point cost stays at 1-2.
     /// </summary>
@@ -104,6 +105,53 @@ public sealed class GitHubApi(GitHubToken token, HttpClient http, IGitHubClient 
         var (owner, repo, number) = PullRequestUrl.Parse(url);
         using var data = await QueryAsync(GetQuery, new { owner, name = repo, number }, $"{owner}/{repo}", ct, url);
         return ParseStatus(PullRequestUrl.Canonical(url), NodeOf(Data(data), url));
+    }
+
+    public async Task<IReadOnlyDictionary<string, PullRequestStatus>> GetManyAsync(IReadOnlyList<string> urls, CancellationToken ct = default)
+    {
+        var found = new Dictionary<string, PullRequestStatus>(StringComparer.Ordinal);
+        if (urls.Count == 0) return found;
+        var many = ManyQuery(urls);
+        using var data = await QueryAsync(many.Query, many.Variables, many.Subject, ct, tolerateNotFound: true);
+        var root = Data(data);
+        foreach (var (repoAlias, prAlias, url) in many.Aliases)
+            if (Path(root, repoAlias, prAlias, out var node) && node.ValueKind == JsonValueKind.Object)
+                found[url] = ParseStatus(url, node);
+        return found;
+    }
+
+    /// <summary>
+    /// One query reading every URL: a <c>r{i}</c> alias per repo (owner and name passed as variables) holding a
+    /// <c>p{number}</c> alias per PR. Numbers are parsed ints, so nothing from a URL is spliced into the query text.
+    /// </summary>
+    internal static (string Query, Dictionary<string, object> Variables, string Subject, List<(string Repo, string Pr, string Url)> Aliases)
+        ManyQuery(IReadOnlyList<string> urls)
+    {
+        var byRepo = urls
+            .Select(u => (Url: PullRequestUrl.Canonical(u), Parts: PullRequestUrl.Parse(u)))
+            .DistinctBy(x => x.Url, StringComparer.Ordinal)
+            .GroupBy(x => $"{x.Parts.Owner}/{x.Parts.Repo}", StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var variables = new Dictionary<string, object>(StringComparer.Ordinal);
+        var declared = new List<string>();
+        var body = new StringBuilder();
+        var aliases = new List<(string, string, string)>();
+        for (var i = 0; i < byRepo.Count; i++)
+        {
+            var first = byRepo[i].First().Parts;
+            variables[$"o{i}"] = first.Owner;
+            variables[$"n{i}"] = first.Repo;
+            declared.Add($"$o{i}:String!,$n{i}:String!");
+            body.Append(CultureInfo.InvariantCulture, $"r{i}:repository(owner:$o{i},name:$n{i}){{");
+            foreach (var (url, parts) in byRepo[i])
+            {
+                body.Append(CultureInfo.InvariantCulture, $"p{parts.Number}:pullRequest(number:{parts.Number}){{").Append(PrFields).Append('}');
+                aliases.Add(($"r{i}", $"p{parts.Number}", url));
+            }
+            body.Append('}');
+        }
+        var query = $"query({string.Join(',', declared)}){{{body}}}";
+        return (query, variables, string.Join(", ", byRepo.Select(g => g.Key)), aliases);
     }
 
     public async Task MarkReadyAsync(string url, CancellationToken ct = default)
@@ -197,7 +245,9 @@ public sealed class GitHubApi(GitHubToken token, HttpClient http, IGitHubClient 
     }
 
     /// <param name="prUrl">The pull request asked for, so a NOT_FOUND on it (not on the repo) says the PR does not exist.</param>
-    private async Task<JsonDocument> QueryAsync(string query, object variables, string subject, CancellationToken ct, string? prUrl = null)
+    /// <param name="tolerateNotFound">A batch read: when every error is NOT_FOUND and data came back, return it (the missing nodes are null).</param>
+    private async Task<JsonDocument> QueryAsync(string query, object variables, string subject, CancellationToken ct, string? prUrl = null,
+        bool tolerateNotFound = false)
     {
         if (!token.Present) throw new GitHubNotConfiguredException();
         using var req = new HttpRequestMessage(HttpMethod.Post, "graphql")
@@ -220,6 +270,9 @@ public sealed class GitHubApi(GitHubToken token, HttpClient http, IGitHubClient 
             var root = doc.RootElement;
             if (root.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array && errors.GetArrayLength() > 0)
             {
+                if (tolerateNotFound && root.TryGetProperty("data", out var partial) && partial.ValueKind == JsonValueKind.Object
+                    && errors.EnumerateArray().All(e => Str(e, "type") == "NOT_FOUND"))
+                    return doc;
                 var first = errors[0];
                 var message = Str(first, "message") ?? "unknown error";
                 var type = Str(first, "type");

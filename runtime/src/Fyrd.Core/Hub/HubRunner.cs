@@ -16,8 +16,14 @@ public sealed partial class HubRunner(
     ICloudSessions cloud, HubMemory memory, HubPersonas personas, ControllerManager controller,
     HubState state, FyrdPaths paths, TimeProvider time, CostLedger ledger, CostGuard guard, PendingMemory pending,
     IOwnerMessages owner, OwnedPullRequests? ownedPrs = null, NotificationDismissals? dismissals = null,
-    SessionPullRequests? sessionPrs = null)
+    SessionPullRequests? sessionPrs = null, TimeSpan? prWait = null)
 {
+    /// <summary>
+    /// How long a pass waits for its pull request refresh before publishing with the cached statuses. GitHub reads take
+    /// seconds; sessions, questions and notifications must not wait on them. A refresh that runs longer requests a poll.
+    /// </summary>
+    public static readonly TimeSpan DefaultPrWait = TimeSpan.FromSeconds(1);
+
     private const string HubTag = "fyrd-hub";
     private const string RoleTagPrefix = "fyrd-role-";
     private const string ControllerRole = "controller";
@@ -28,8 +34,6 @@ public sealed partial class HubRunner(
     private const int FetchConcurrency = 8;
     /// <summary>Sessions whose reads may be started ahead of the one being processed (bounds buffered history).</summary>
     private const int ReadAhead = 16;
-    /// <summary>Repos listed on GitHub at once.</summary>
-    private const int OwnedConcurrency = 4;
     /// <summary>On the first pass, sessions processed between progressive publishes.</summary>
     private const int PublishEvery = 10;
 
@@ -111,7 +115,7 @@ public sealed partial class HubRunner(
         // The reads are the slow part and independent, so they overlap; everything that touches shared state stays sequential.
         using var fetchCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var fetches = new Fetches(this, sessions, fetchCts.Token);
-        var ownedWarm = WarmOwned(sessions, fetchCts.Token);
+        await AwaitPrRefreshAsync(sessions, ct);
         try
         {
             for (var i = 0; i < sessions.Count; i++)
@@ -122,13 +126,11 @@ public sealed partial class HubRunner(
                 try
                 {
                     var w = await PollSessionAsync(s, fetches.Take(s), ct);
-                    var (repo, _) = RepoAndBranch(s.Raw);
                     var owned = OwnedSet.Empty;
                     if (ownedPrs is not null)
                     {
-                        // The repo's listing is fetched once, up front and concurrently; wait for it so it is not fetched twice.
-                        if (repo is not null && ownedWarm.TryGetValue(repo, out var warm)) await warm;
-                        owned = await ownedPrs.FindOwnedAsync(repo, Branches(s.Raw), ct);
+                        // Cached only: the GitHub reads run in the pass's refresh, never inside this loop.
+                        owned = ownedPrs.Cached(RepoAndBranch(s.Raw).Repo, Branches(s.Raw));
                         RememberOwned(s, owned);
                     }
                     views.Add(View(s, w.LastActivity, owned));
@@ -160,7 +162,6 @@ public sealed partial class HubRunner(
             // An aborted pass (sign-out, shutdown) must not leave reads running or their failures unobserved.
             fetchCts.Cancel();
             fetches.Observe();
-            foreach (var t in ownedWarm.Values) _ = t.ContinueWith(x => _ = x.Exception, TaskContinuationOptions.OnlyOnFaulted);
         }
 
         Prune(sessions.Select(s => s.Id).Concat(failed).ToHashSet(StringComparer.Ordinal));
@@ -220,30 +221,46 @@ public sealed partial class HubRunner(
         state.LastPollAt = time.GetUtcNow();
     }
 
-    /// <summary>
-    /// Lists each distinct repo's pull requests once, concurrently, so the sequential loop only waits on a repo's own listing
-    /// (which <see cref="OwnedPullRequests"/> then caches) instead of paying one GitHub round trip per repo in turn.
-    /// A failure here is left for the loop's own call to hit and report.
-    /// </summary>
-    private Dictionary<string, Task> WarmOwned(IReadOnlyList<CloudSession> sessions, CancellationToken ct)
+    /// <summary>One pull request refresh; <c>Seen</c> is set once a pass has published with its results.</summary>
+    private sealed class PrRefresh(Task<bool> task)
     {
-        var warm = new Dictionary<string, Task>(StringComparer.OrdinalIgnoreCase);
-        if (ownedPrs is null) return warm;
-        var gate = new SemaphoreSlim(OwnedConcurrency);
-        foreach (var s in sessions)
+        public Task<bool> Task { get; } = task;
+        public int Seen;
+    }
+
+    private PrRefresh? _prRefresh;
+
+    /// <summary>
+    /// Starts a refresh of every session's repo listing and owned partial PRs (<see cref="OwnedPullRequests.RefreshAsync"/>),
+    /// or joins the one still running, then waits for it at most <see cref="DefaultPrWait"/>, while the event reads already
+    /// run. The loop after this reads only <see cref="OwnedPullRequests.Cached"/>. A refresh that outlives the wait requests a
+    /// poll when it finishes with anything new, so its statuses are published on the next pass instead of after the delay.
+    /// </summary>
+    private async Task AwaitPrRefreshAsync(IReadOnlyList<CloudSession> sessions, CancellationToken ct)
+    {
+        if (ownedPrs is null) return;
+        var refresh = _prRefresh;
+        if (refresh is null || refresh.Task.IsCompleted)
         {
-            var (repo, _) = RepoAndBranch(s.Raw);
-            if (repo is null || warm.ContainsKey(repo)) continue;
-            var branches = Branches(s.Raw);
-            warm[repo] = Task.Run(async () =>
+            var targets = sessions.Select(s => (RepoAndBranch(s.Raw).Repo, (IEnumerable<string?>)Branches(s.Raw))).ToList();
+            var started = new PrRefresh(Task.Run(async () =>
             {
-                await gate.WaitAsync(ct);
-                try { await ownedPrs.FindOwnedAsync(repo, branches, ct); }
-                catch (Exception) when (!ct.IsCancellationRequested) { }
-                finally { gate.Release(); }
-            }, ct);
+                try { return await ownedPrs.RefreshAsync(targets, ct); }
+                catch (Exception) when (!ct.IsCancellationRequested) { return false; }
+            }, ct));
+            _ = started.Task.ContinueWith(t =>
+            {
+                if (t.Status == TaskStatus.RanToCompletion && t.Result && Interlocked.CompareExchange(ref started.Seen, 1, 0) == 0)
+                    state.RequestPoll();
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+            _prRefresh = refresh = started;
         }
-        return warm;
+        var wait = prWait ?? DefaultPrWait;
+        using var waitCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        var done = await System.Threading.Tasks.Task.WhenAny(refresh.Task, System.Threading.Tasks.Task.Delay(wait, time, waitCts.Token));
+        waitCts.Cancel();
+        ct.ThrowIfCancellationRequested();
+        if (done == refresh.Task) Interlocked.Exchange(ref refresh.Seen, 1);
     }
 
     /// <summary>
