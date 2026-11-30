@@ -796,6 +796,57 @@ public sealed class HubRunnerTests : IDisposable
         Assert.Single(stub.Listed); // the second pass used the listing the first one started
     }
 
+    [Fact]
+    public async Task Poll_AnUnchangedIdleSession_IsReadOncePerIdleInterval()
+    {
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "idle", role: "builder"));
+        var runner = Make();
+
+        await runner.PollOnceAsync(default);
+        await runner.PollOnceAsync(default);
+        Assert.Equal(1, _cloud.ListEventCalls);
+        Assert.Single(_state.Sessions); // still shown on the pass that skipped it
+
+        _time.Advance(HubRunner.DefaultIdleReadInterval);
+        await runner.PollOnceAsync(default);
+        Assert.Equal(2, _cloud.ListEventCalls);
+    }
+
+    [Fact]
+    public async Task Poll_ANonIdleSession_IsReadEveryPass()
+    {
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "running", role: "builder"),
+            Hub("s2", "builder-2", "requires_action", role: "builder"));
+        var runner = Make();
+
+        await runner.PollOnceAsync(default);
+        await runner.PollOnceAsync(default);
+
+        Assert.Equal(4, _cloud.ListEventCalls);
+    }
+
+    [Fact]
+    public async Task Poll_AnIdleSession_IsReadAtOnce_WhenItsStatusOrUpdatedAtChanges()
+    {
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "running", role: "builder"));
+        var runner = Make();
+        await runner.PollOnceAsync(default);
+
+        // running -> idle: the turn's last events are read on the pass that sees the change.
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "idle", role: "builder", raw: """{"updated_at":"2026-11-01T12:00:00Z"}"""));
+        _cloud.AddAssistantEvent("s1", "e1", Remember("role", "Use pnpm, not npm."));
+        await runner.PollOnceAsync(default);
+        Assert.Equal(2, _cloud.ListEventCalls);
+        Assert.Contains(_memory.List("builder"), m => m.Text == "Use pnpm, not npm.");
+
+        await runner.PollOnceAsync(default);
+        Assert.Equal(2, _cloud.ListEventCalls); // unchanged: skipped
+
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "idle", role: "builder", raw: """{"updated_at":"2026-11-01T12:00:05Z"}"""));
+        await runner.PollOnceAsync(default);
+        Assert.Equal(3, _cloud.ListEventCalls);
+    }
+
     private static PullRequestHead OpenHead(int n, string head, string @base, string checks = "passing") =>
         new($"https://github.com/acme/widgets/pull/{n}", head)
         {
