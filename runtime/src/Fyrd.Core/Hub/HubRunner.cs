@@ -115,9 +115,10 @@ public sealed partial class HubRunner(
         // The reads are the slow part and independent, so they overlap; everything that touches shared state stays sequential.
         using var fetchCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var fetches = new Fetches(this, sessions, fetchCts.Token);
-        await AwaitPrRefreshAsync(sessions, ct);
         try
         {
+            // Inside the try: a pass cancelled while it waits must still observe the reads already started.
+            await AwaitPrRefreshAsync(sessions, ct);
             for (var i = 0; i < sessions.Count; i++)
             {
                 var s = sessions[i];
@@ -221,11 +222,11 @@ public sealed partial class HubRunner(
         state.LastPollAt = time.GetUtcNow();
     }
 
-    /// <summary>One pull request refresh; <c>Seen</c> is set once a pass has published with its results.</summary>
+    /// <summary>One pull request refresh; <c>Watched</c> is set once a pass gave up waiting and asked to poll when it finishes.</summary>
     private sealed class PrRefresh(Task<bool> task)
     {
         public Task<bool> Task { get; } = task;
-        public int Seen;
+        public int Watched;
     }
 
     private PrRefresh? _prRefresh;
@@ -248,11 +249,6 @@ public sealed partial class HubRunner(
                 try { return await ownedPrs.RefreshAsync(targets, ct); }
                 catch (Exception) when (!ct.IsCancellationRequested) { return false; }
             }, ct));
-            _ = started.Task.ContinueWith(t =>
-            {
-                if (t.Status == TaskStatus.RanToCompletion && t.Result && Interlocked.CompareExchange(ref started.Seen, 1, 0) == 0)
-                    state.RequestPoll();
-            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             _prRefresh = refresh = started;
         }
         var wait = prWait ?? DefaultPrWait;
@@ -260,7 +256,12 @@ public sealed partial class HubRunner(
         var done = await System.Threading.Tasks.Task.WhenAny(refresh.Task, System.Threading.Tasks.Task.Delay(wait, time, waitCts.Token));
         waitCts.Cancel();
         ct.ThrowIfCancellationRequested();
-        if (done == refresh.Task) Interlocked.Exchange(ref refresh.Seen, 1);
+        // Only a refresh this pass did not wait out asks for a poll (once): one that finished in time is already published.
+        if (done != refresh.Task && Interlocked.CompareExchange(ref refresh.Watched, 1, 0) == 0)
+            _ = refresh.Task.ContinueWith(t =>
+            {
+                if (t.Status == TaskStatus.RanToCompletion && t.Result) state.RequestPoll();
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
     /// <summary>

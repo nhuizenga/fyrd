@@ -32,6 +32,7 @@ public sealed class OwnedPullRequests(IGitHub github, TimeProvider time)
 
     private readonly Dictionary<string, Listing> _byRepo = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, DateTimeOffset> _notBefore = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, int> _invalidations = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _gate = new();
 
     public async Task<IReadOnlyList<string>> FindAsync(string? repo, IEnumerable<string?> branches, CancellationToken ct = default) =>
@@ -98,10 +99,12 @@ public sealed class OwnedPullRequests(IGitHub github, TimeProvider time)
         var now = time.GetUtcNow();
         Listing? listing;
         bool limited;
+        int generation;
         lock (_gate)
         {
             _byRepo.TryGetValue(repo, out listing);
             limited = _notBefore.TryGetValue(repo, out var until) && now < until;
+            generation = _invalidations.GetValueOrDefault(repo);
         }
         if ((listing is not null && now - listing.At <= Ttl) || limited) return false;
         var fresh = false;
@@ -119,7 +122,12 @@ public sealed class OwnedPullRequests(IGitHub github, TimeProvider time)
         {
             listing = new Listing(now, listing?.Value ?? new PullRequestListing(null, []));
         }
-        lock (_gate) _byRepo[repo] = listing;
+        lock (_gate)
+        {
+            // An Invalidate while this read was in flight (a merge from the console) may postdate what came back: list again.
+            if (_invalidations.GetValueOrDefault(repo) != generation) listing = listing with { At = DateTimeOffset.MinValue };
+            _byRepo[repo] = listing;
+        }
         return fresh;
     }
 
@@ -148,11 +156,19 @@ public sealed class OwnedPullRequests(IGitHub github, TimeProvider time)
             partial = l.Value.Prs.Where(p => p.Partial && owned.Contains(p.Url)).Select(p => p.Url).Take(MaxDetailReads).ToList();
         }
         var any = false;
-        foreach (var batch in partial.Chunk(DetailBatch))
+        // A failed batch (a 502 or timeout on a heavy query) is retried one PR at a time, so one broken PR, not its
+        // whole batch, is left with the partial status until the next listing.
+        var queue = new Queue<string[]>(partial.Chunk(DetailBatch));
+        while (queue.TryDequeue(out var batch))
         {
             IReadOnlyDictionary<string, PullRequestStatus> read;
             try { read = await github.GetManyAsync(batch, ct); }
             catch (GitHubRateLimitException e) { lock (_gate) _notBefore[repo] = e.ResetAt; return any; }
+            catch (GitHubException) when (batch.Length > 1)
+            {
+                foreach (var one in batch) queue.Enqueue([one]);
+                continue;
+            }
             catch (GitHubException) { read = new Dictionary<string, PullRequestStatus>(); }
             var statuses = read.ToDictionary(kv => PullRequestUrl.Canonical(kv.Key),
                 kv => kv.Value with { Url = PullRequestUrl.Canonical(kv.Value.Url) }, StringComparer.Ordinal);
@@ -184,6 +200,9 @@ public sealed class OwnedPullRequests(IGitHub github, TimeProvider time)
     public void Invalidate(string repo)
     {
         lock (_gate)
+        {
+            _invalidations[repo] = _invalidations.GetValueOrDefault(repo) + 1;
             if (_byRepo.TryGetValue(repo, out var l)) _byRepo[repo] = l with { At = DateTimeOffset.MinValue };
+        }
     }
 }
