@@ -68,7 +68,10 @@ export default function ThreadItem({ item, pending, onChanged }: {
         {(item.questions ?? []).map((q) => (
           <div key={q.question}>
             <Text variant="headline" el="h4" size="small">{q.question}</Text>
-            <ul className="msg-options">{q.options.map((o) => <li key={o.label}>{o.label}</li>)}</ul>
+            <ul className="msg-options">{q.options.map((o) => <li key={o.label}>
+              {o.label}
+              {o.description && <div className="msg-option-description">{o.description}</div>}
+            </li>)}</ul>
           </div>
         ))}
       </div>

@@ -47,10 +47,11 @@ function QuestionBlock({ q, onAnswered, onChanged }: QuestionProps) {
       {q.multiSelect ? (
         <fieldset style={{ border: 0, padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: 4 }}>
           <legend style={{ position: "absolute", left: -9999 }}>Options</legend>
-          {q.options.map((o) => (
+          {q.options.map((o, i) => (
             <Checkbox
               key={o}
               label={o}
+              description={q.descriptions?.[i] || undefined}
               checked={picked.includes(o)}
               onChange={(e) => setPicked(e.target.checked ? [...picked, o] : picked.filter((p) => p !== o))}
             />
@@ -59,9 +60,16 @@ function QuestionBlock({ q, onAnswered, onChanged }: QuestionProps) {
         </fieldset>
       ) : (
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          {q.options.map((o) => (
-            <Button key={o} appearance="secondary" disabled={busy} onClick={() => send({ choice: o })}>{o}</Button>
-          ))}
+          {q.options.map((o, i) => {
+            const description = q.descriptions?.[i];
+            const button = <Button key={o} appearance="secondary" disabled={busy} onClick={() => send({ choice: o })}>{o}</Button>;
+            return description ? (
+              <div key={o} style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 4, maxWidth: 280 }}>
+                {button}
+                <Text subdued size="small">{description}</Text>
+              </div>
+            ) : button;
+          })}
           <Button appearance={other ? "primary" : "ghost"} aria-pressed={other} disabled={busy} onClick={() => setOther(!other)}>
             Other
           </Button>

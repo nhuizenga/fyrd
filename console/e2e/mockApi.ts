@@ -41,7 +41,7 @@ export const LONG_TITLE = "Draft with mixed checks and a very long title that mu
 
 export const QUESTION: HubQuestion = {
   id: "session_b2:req1:0", sessionId: "session_b2", sessionTitle: "builder-docs", question: "Which docs format?",
-  options: ["Markdown", "AsciiDoc"], multiSelect: false, askedAt: minutesAgo(3), toolUseId: "tu_docs",
+  options: ["Markdown", "AsciiDoc"], descriptions: ["Plain text that renders anywhere", null], multiSelect: false, askedAt: minutesAgo(3), toolUseId: "tu_docs",
   requestId: "req1", input: {},
 };
 
@@ -64,7 +64,7 @@ export const docsTranscript = (): TranscriptItem[] => [
   item({ text: "Line one of the agent's reply.\n\nLine two.\n\nLine three.\n\nLine four.\n\nLine five, the latest." }),
   item({
     kind: "question", text: "Which docs format?", toolUseId: "tu_docs",
-    questions: [{ question: "Which docs format?", multiSelect: false, options: [{ label: "Markdown" }, { label: "AsciiDoc" }] }],
+    questions: [{ question: "Which docs format?", multiSelect: false, options: [{ label: "Markdown", description: "Plain text that renders anywhere" }, { label: "AsciiDoc" }] }],
   }),
 ];
 

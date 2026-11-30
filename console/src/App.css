@@ -126,6 +126,7 @@ body { margin: 0; background: var(--a2-background-color-default); color: var(--a
 .msg:hover .copy-btn, .msg .copy-btn:focus-visible { opacity: 1; }
 .msg-question { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--a2-border-color-default); }
 .msg-options { margin: 4px 0 0; padding-left: 20px; }
+.msg-option-description { color: var(--a2-foreground-color-subdued); font-size: 0.9em; }
 
 /* Rendered markdown inside a bubble. */
 .md > :first-child { margin-top: 0; }
