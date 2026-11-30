@@ -89,6 +89,8 @@ export interface HubQuestion {
   sessionTitle: string;
   question: string;
   options: string[];
+  /** Each option's description, aligned with `options`; null where it has none. Absent from older servers. */
+  descriptions?: (string | null)[];
   multiSelect: boolean;
   askedAt: string;
   toolUseId: string;

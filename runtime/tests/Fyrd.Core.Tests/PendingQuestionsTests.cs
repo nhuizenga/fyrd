@@ -24,6 +24,30 @@ public sealed class PendingQuestionsTests
     }
 
     [Fact]
+    public void Find_PendingFixture_CarriesOptionDescriptions()
+    {
+        var q = Assert.Single(PendingQuestions.Find("s1", "t", FixtureEvents.Load("ask-user-pending.json")));
+
+        Assert.Equal(new string?[] { "Pick Apple", "Pick Banana" }, q.Descriptions);
+    }
+
+    [Fact]
+    public void Find_OptionDescriptions_AlignedWithOptions()
+    {
+        var raw = """
+            {"type":"control_request","uuid":"u1","request_id":"r1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"t1",
+             "input":{"questions":[{"question":"Which?","multiSelect":false,"options":[
+               {"label":"A","description":"About A"},{"label":"B"},{"label":"C","description":"  "},{"description":"no label"},{"label":"D","description":"About D","preview":"x"}]}]}}}
+            """;
+        var events = new[] { FixtureEvents.FromRaw(System.Text.Json.JsonDocument.Parse(raw).RootElement) };
+
+        var q = Assert.Single(PendingQuestions.Find("s1", "t", events));
+
+        Assert.Equal(["A", "B", "C", "D"], q.Options);
+        Assert.Equal(new string?[] { "About A", null, null, "About D" }, q.Descriptions);
+    }
+
+    [Fact]
     public void Find_AnsweredFixture_None()
     {
         var events = FixtureEvents.Load("ask-user-answered.json");
