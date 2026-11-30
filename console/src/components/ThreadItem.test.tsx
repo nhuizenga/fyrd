@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { MessageTime } from "./ThreadItem";
+import ThreadItem, { MessageTime } from "./ThreadItem";
 
 const now = Date.parse("2026-11-09T12:00:00Z");
 const ago = (min: number) => new Date(now - min * 60_000).toISOString();
@@ -19,5 +19,15 @@ describe("MessageTime", () => {
     const t = screen.getByText("1 hour ago");
     expect(t).toHaveAttribute("title");
     expect(t).toHaveClass("msg-time");
+  });
+});
+
+describe("ThreadItem task notifications", () => {
+  const raw = '<task-notification><status>completed</status><summary>Agent "a" finished</summary><usage><tool_uses>3</tool_uses><duration_ms>10</duration_ms></usage></task-notification>';
+  it("shows one compact line with the original text as text in a details", () => {
+    const item = { key: "k", kind: "message", role: "user", text: raw } as never;
+    const { container } = render(<ThreadItem item={item} pending={[]} onChanged={() => {}} />);
+    expect(screen.getByText('Agent "a" finished (10 ms, 3 tool uses)').tagName).toBe("SUMMARY");
+    expect(container.querySelector("details pre")?.textContent).toBe(raw);
   });
 });

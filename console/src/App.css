@@ -113,6 +113,8 @@ body { margin: 0; background: var(--a2-background-color-default); color: var(--a
 .msg-progress-workers { margin: 0; padding-left: 18px; font-size: 0.9em; }
 .msg-worker-label { color: var(--a2-foreground-color-subdued); }
 .msg-worker-result summary { cursor: pointer; }
+.msg-task-notification summary { cursor: pointer; }
+.msg-task-notification pre { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 0.85em; }
 .msg-progress { display: flex; flex-direction: column; gap: 6px; }
 .msg-progress-head { display: flex; align-items: center; gap: 8px; color: var(--a2-foreground-color-subdued); }
 .msg-agent { align-self: stretch; margin-right: 4%; background: var(--a2-background-color-secondary); }
