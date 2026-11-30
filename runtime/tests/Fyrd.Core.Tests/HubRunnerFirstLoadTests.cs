@@ -54,7 +54,8 @@ public sealed class HubRunnerFirstLoadTests(ITestOutputHelper output) : IDisposa
         var guard = new CostGuard(ledger, config, cloud, owner, controller);
         var state = new HubState();
         var runner = new HubRunner(cloud, memory, personas, controller, state, _home.Paths, time, ledger, guard,
-            new PendingMemory(_home.Paths, memory), owner, gh is null ? null : new OwnedPullRequests(gh, time));
+            new PendingMemory(_home.Paths, memory), owner, gh is null ? null : new OwnedPullRequests(gh, time),
+            prWait: Timeout.InfiniteTimeSpan);
         return new Rig(cloud, state, runner, list);
     }
 

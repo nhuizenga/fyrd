@@ -132,6 +132,23 @@ public interface IGitHub
     /// <summary>The repo's most recent pull requests (any state). Never sees a repo that failed <see cref="GitHubRepo.IsValid"/>.</summary>
     Task<PullRequestListing> ListAsync(string repo, CancellationToken ct = default);
     Task<PullRequestStatus> GetAsync(string url, CancellationToken ct = default);
+
+    /// <summary>
+    /// Reads several pull requests at once, keyed by canonical URL; a PR GitHub does not find is left out. Any other failure
+    /// (a rate limit included) fails the whole call. The default reads them one by one; <see cref="GitHubApi"/> asks for all
+    /// of them in one GraphQL query, which is one round trip instead of one per PR.
+    /// </summary>
+    async Task<IReadOnlyDictionary<string, PullRequestStatus>> GetManyAsync(IReadOnlyList<string> urls, CancellationToken ct = default)
+    {
+        var found = new Dictionary<string, PullRequestStatus>(StringComparer.Ordinal);
+        foreach (var url in urls)
+        {
+            try { found[PullRequestUrl.Canonical(url)] = await GetAsync(url, ct); }
+            catch (GitHubPullRequestNotFoundException) { }
+        }
+        return found;
+    }
+
     Task MarkReadyAsync(string url, CancellationToken ct = default);
     /// <summary>
     /// Squash-merges the PR. With <paramref name="headSha"/> GitHub merges only if the head is still that commit, so a push

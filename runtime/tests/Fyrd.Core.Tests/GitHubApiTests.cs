@@ -502,4 +502,69 @@ public class GitHubApiTests
         Assert.False(plain.CrossRepository);
         Assert.Equal("", plain.DefaultBranch);
     }
+
+    [Fact]
+    public async Task GetMany_ReadsEveryPr_InOneQuery_WithTheRepoAsVariables()
+    {
+        var (api, graph, _) = Make();
+        graph.Then("""{"data":{"r0":{"p12":@A,"p13":@B}}}""".Replace("@A", Pr(number: 12)).Replace("@B", Pr(state: "MERGED", number: 13)));
+
+        var read = await api.GetManyAsync([Url, "https://github.com/ACME/widgets/pull/13"]);
+
+        Assert.Single(graph.Requests);
+        Assert.Equal("open", read[Url].State);
+        Assert.Equal("merged", read["https://github.com/acme/widgets/pull/13"].State);
+        using var body = JsonDocument.Parse(graph.Requests[0].Body!);
+        var query = body.RootElement.GetProperty("query").GetString()!;
+        Assert.Contains("r0:repository(owner:$o0,name:$n0)", query);
+        Assert.Contains("p12:pullRequest(number:12)", query);
+        Assert.Contains("p13:pullRequest(number:13)", query);
+        Assert.Equal("acme", body.RootElement.GetProperty("variables").GetProperty("o0").GetString());
+        Assert.Equal("widgets", body.RootElement.GetProperty("variables").GetProperty("n0").GetString());
+    }
+
+    [Fact]
+    public async Task GetMany_GroupsPrsByRepo()
+    {
+        var (api, graph, _) = Make();
+        graph.Then("""{"data":{"r0":{"p12":@A},"r1":{"p3":@B}}}""".Replace("@A", Pr(number: 12)).Replace("@B", Pr(number: 3)));
+
+        var read = await api.GetManyAsync([Url, "https://github.com/acme/other/pull/3"]);
+
+        Assert.Single(graph.Requests);
+        Assert.Equal(2, read.Count);
+        Assert.Contains("r1:repository(owner:$o1,name:$n1)", graph.Requests[0].Body);
+    }
+
+    [Fact]
+    public async Task GetMany_LeavesOutAPrGitHubDoesNotFind()
+    {
+        var (api, graph, _) = Make();
+        graph.Then("""
+            {"data":{"r0":{"p12":@A,"p99":null}},
+             "errors":[{"type":"NOT_FOUND","path":["r0","p99"],"message":"Could not resolve to a PullRequest with the number of 99."}]}
+            """.Replace("@A", Pr(number: 12)));
+
+        var read = await api.GetManyAsync([Url, "https://github.com/acme/widgets/pull/99"]);
+
+        Assert.Equal([Url], read.Keys);
+    }
+
+    [Fact]
+    public async Task GetMany_AnyOtherError_FailsTheWholeRead()
+    {
+        var (api, graph, _) = Make();
+        graph.Then("""{"data":{"r0":null},"errors":[{"type":"FORBIDDEN","path":["r0"],"message":"no"}]}""");
+
+        await Assert.ThrowsAsync<GitHubException>(() => api.GetManyAsync([Url]));
+    }
+
+    [Fact]
+    public async Task GetMany_WithNoUrls_SendsNothing()
+    {
+        var (api, graph, _) = Make();
+
+        Assert.Empty(await api.GetManyAsync([]));
+        Assert.Empty(graph.Requests);
+    }
 }

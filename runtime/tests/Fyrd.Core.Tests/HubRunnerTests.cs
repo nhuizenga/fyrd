@@ -53,9 +53,10 @@ public sealed class HubRunnerTests : IDisposable
         return _controller;
     }
 
+    // Tests that are not about the PR wait let the refresh finish, so they never depend on the wall clock.
     private HubRunner Make(IGitHub? gh = null) =>
         new(_cloud, _memory, _personas, _controller, _state, _home.Paths, _time, _ledger, _guard, _pending, _owner,
-            gh is null ? null : new OwnedPullRequests(gh, _time));
+            gh is null ? null : new OwnedPullRequests(gh, _time), prWait: Timeout.InfiniteTimeSpan);
 
     private static CloudSession Hub(string id, string title, string status = "idle", string? role = null,
         string raw = "{}")
@@ -754,6 +755,60 @@ public sealed class HubRunnerTests : IDisposable
         await Make(gh).PollOnceAsync(default);
 
         Assert.Equal(["https://github.com/acme/widgets/pull/9"], _state.Sessions.Single().PullRequests);
+    }
+
+    /// <summary>A <see cref="StubGitHub"/> whose listings wait for <see cref="Release"/>.</summary>
+    private sealed class GatedGitHub(StubGitHub inner) : IGitHub
+    {
+        private readonly TaskCompletionSource _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public void Release() => _gate.TrySetResult();
+        public bool Configured => true;
+        public Task<string?> LoginAsync(CancellationToken ct = default) => inner.LoginAsync(ct);
+        public async Task<PullRequestListing> ListAsync(string repo, CancellationToken ct = default)
+        {
+            await _gate.Task.WaitAsync(ct);
+            return await inner.ListAsync(repo, ct);
+        }
+        public Task<PullRequestStatus> GetAsync(string url, CancellationToken ct = default) => inner.GetAsync(url, ct);
+        public Task MarkReadyAsync(string url, CancellationToken ct = default) => inner.MarkReadyAsync(url, ct);
+        public Task MergeAsync(string url, string? headSha = null, CancellationToken ct = default) => inner.MergeAsync(url, headSha, ct);
+    }
+
+    [Fact]
+    public async Task Poll_ASlowGitHub_DoesNotHoldBackThePublish_AndRequestsAPollWhenItsStatusesArrive()
+    {
+        var stub = new StubGitHub();
+        stub.ByRepo["acme/widgets"] = [new("https://github.com/acme/widgets/pull/9", "fyrd/shared-memory")];
+        var gh = new GatedGitHub(stub);
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "idle", role: "builder", raw: LiveBuilderRaw));
+        var runner = new HubRunner(_cloud, _memory, _personas, _controller, _state, _home.Paths, _time, _ledger, _guard,
+            _pending, _owner, new OwnedPullRequests(gh, _time), prWait: TimeSpan.FromMilliseconds(20));
+
+        await runner.PollOnceAsync(default).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Empty(_state.Sessions.Single().PullRequests); // published without waiting for GitHub
+        Assert.False(_state.PollRequested.IsCompleted);
+
+        gh.Release();
+        await _state.PollRequested.WaitAsync(TimeSpan.FromSeconds(10));
+        await runner.PollOnceAsync(default);
+
+        Assert.Equal(["https://github.com/acme/widgets/pull/9"], _state.Sessions.Single().PullRequests);
+        Assert.Single(stub.Listed); // the second pass used the listing the first one started
+    }
+
+    [Fact]
+    public async Task Poll_ARefreshThatFinishesInTime_IsPublished_WithoutRequestingAnotherPoll()
+    {
+        var gh = new StubGitHub();
+        gh.ByRepo["acme/widgets"] = [new("https://github.com/acme/widgets/pull/9", "fyrd/shared-memory")];
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "idle", role: "builder", raw: LiveBuilderRaw));
+
+        await Make(gh).PollOnceAsync(default);
+
+        Assert.Equal(["https://github.com/acme/widgets/pull/9"], _state.Sessions.Single().PullRequests);
+        await Task.Delay(50); // a stray continuation would complete the request on the thread pool
+        Assert.False(_state.PollRequested.IsCompleted);
     }
 
     private static PullRequestHead OpenHead(int n, string head, string @base, string checks = "passing") =>

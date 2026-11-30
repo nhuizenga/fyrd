@@ -12,9 +12,13 @@ public sealed class StubGitHub : IGitHub
 
     public string? DefaultBranch { get; set; } = "main";
 
+    /// <summary>Called inside each listing, while it is in flight.</summary>
+    public Action<string>? OnList { get; set; }
+
     public Task<PullRequestListing> ListAsync(string repo, CancellationToken ct = default)
     {
         Listed.Add(repo);
+        OnList?.Invoke(repo);
         if (Fail is not null) throw Fail;
         return Task.FromResult(new PullRequestListing(DefaultBranch, ByRepo.TryGetValue(repo, out var l) ? l : []));
     }
@@ -28,6 +32,24 @@ public sealed class StubGitHub : IGitHub
         Got.Add(url);
         if (GetFail is not null) throw GetFail;
         return Statuses.TryGetValue(url, out var s) ? Task.FromResult(s) : throw new NotSupportedException();
+    }
+
+    /// <summary>Each batch read, in order; its PRs are then read through <see cref="GetAsync"/> (so <see cref="Got"/> still counts them).</summary>
+    public List<string[]> Batches { get; } = [];
+    /// <summary>PRs a batch read leaves out, as GitHub does for a PR it does not find.</summary>
+    public HashSet<string> Missing { get; } = [];
+
+    /// <summary>When set, every read of more than one PR fails with it (a heavy query timing out); single reads still work.</summary>
+    public Exception? BatchFail { get; set; }
+
+    public async Task<IReadOnlyDictionary<string, PullRequestStatus>> GetManyAsync(IReadOnlyList<string> urls, CancellationToken ct = default)
+    {
+        Batches.Add(urls.ToArray());
+        if (BatchFail is not null && urls.Count > 1) throw BatchFail;
+        var found = new Dictionary<string, PullRequestStatus>(StringComparer.Ordinal);
+        foreach (var url in urls)
+            if (!Missing.Contains(url)) found[url] = await GetAsync(url, ct);
+        return found;
     }
     public Task MarkReadyAsync(string url, CancellationToken ct = default) => throw new NotSupportedException();
     public Task MergeAsync(string url, string? headSha = null, CancellationToken ct = default) => throw new NotSupportedException();
@@ -243,6 +265,113 @@ public sealed class OwnedPullRequestsTests
 
         Assert.Equal([Pr(5)], await owned.FindAsync(Repo, ["fyrd/a"]));
         Assert.Equal("passing", owned.Status(Pr(5))!.Checks);
+    }
+
+    private void PartialPrs(int from, int count, string branch = "fyrd/a")
+    {
+        _gh.ByRepo[Repo] = Enumerable.Range(from, count)
+            .Select(n => new PullRequestHead(Pr(n), branch) { State = "open", Status = Light(n), Partial = true }).ToList();
+        foreach (var n in Enumerable.Range(from, count)) _gh.Statuses[Pr(n)] = Full(n);
+    }
+
+    [Fact]
+    public async Task Find_ReadsTheOwnedPartialPrs_InBatchesOfFive_UpToTheCap()
+    {
+        PartialPrs(1, 12);
+        var owned = new OwnedPullRequests(_gh, _time);
+
+        await owned.FindAsync(Repo, ["fyrd/a"]);
+
+        Assert.Equal([OwnedPullRequests.DetailBatch, OwnedPullRequests.DetailBatch], _gh.Batches.Select(b => b.Length));
+        Assert.Equal(OwnedPullRequests.MaxDetailReads, _gh.Got.Count);
+        await owned.FindAsync(Repo, ["fyrd/a"]);
+        Assert.Equal(3, _gh.Batches.Count); // the two over the cap, on the next call
+        Assert.Equal(2, _gh.Batches[2].Length);
+    }
+
+    [Fact]
+    public async Task Find_APrTheBatchDoesNotFind_KeepsItsPartialStatus_AndIsNotReadAgainBeforeTheNextListing()
+    {
+        PartialPrs(1, 2);
+        _gh.Missing.Add(Pr(2));
+        var owned = new OwnedPullRequests(_gh, _time);
+
+        await owned.FindAsync(Repo, ["fyrd/a"]);
+        await owned.FindAsync(Repo, ["fyrd/a"]);
+
+        Assert.Single(_gh.Batches);
+        Assert.Equal("failing", owned.Status(Pr(1))!.Checks);
+        Assert.Equal("none", owned.Status(Pr(2))!.Checks);
+    }
+
+    [Fact]
+    public async Task Find_AFailedBatch_IsRetriedOnePrAtATime()
+    {
+        PartialPrs(1, 3);
+        _gh.BatchFail = new GitHubException("GitHub answered 502");
+        var owned = new OwnedPullRequests(_gh, _time);
+
+        await owned.FindAsync(Repo, ["fyrd/a"]);
+
+        Assert.Equal([3, 1, 1, 1], _gh.Batches.Select(b => b.Length));
+        Assert.All(Enumerable.Range(1, 3), n => Assert.Equal("failing", owned.Status(Pr(n))!.Checks));
+    }
+
+    [Fact]
+    public async Task Invalidate_WhileAListingIsInFlight_MakesTheNextFindListAgain()
+    {
+        var owned = new OwnedPullRequests(_gh, _time);
+        _gh.OnList = repo => { _gh.OnList = null; owned.Invalidate(repo); }; // a console merge lands mid-read
+
+        await owned.FindAsync(Repo, ["fyrd/a"]);
+        await owned.FindAsync(Repo, ["fyrd/a"]);
+
+        Assert.Equal(2, _gh.Listed.Count);
+    }
+
+    [Fact]
+    public async Task Cached_NeverCallsGitHub_AndIsEmptyBeforeTheFirstListing()
+    {
+        var owned = new OwnedPullRequests(_gh, _time);
+
+        Assert.Same(OwnedSet.Empty, owned.Cached(Repo, ["fyrd/a"]));
+        Assert.Empty(_gh.Listed);
+
+        await owned.FindAsync(Repo, ["fyrd/a"]);
+        _time.Advance(OwnedPullRequests.Ttl * 5);
+        Assert.Equal([Pr(12), Pr(13)], owned.Cached(Repo, ["fyrd/a"]).Urls);
+        Assert.Single(_gh.Listed);
+    }
+
+    [Fact]
+    public async Task Refresh_ListsEachRepoOnce_ReadsThePartialPrsOfEverySession_AndSaysWhetherAnythingIsNew()
+    {
+        _gh.ByRepo[Repo] = [new(Pr(12), "fyrd/a") { State = "open", Status = Light(12), Partial = true },
+                            new(Pr(14), "fyrd/b") { State = "open", Status = Light(14), Partial = true }];
+        _gh.Statuses[Pr(12)] = Full(12);
+        _gh.Statuses[Pr(14)] = Full(14);
+        _gh.ByRepo["acme/other"] = [];
+        var owned = new OwnedPullRequests(_gh, _time);
+        (string?, IEnumerable<string?>)[] sessions =
+            [(Repo, ["fyrd/a"]), (Repo, ["fyrd/b"]), ("acme/other", ["x"]), (null, ["fyrd/a"]), (Repo, [])];
+
+        Assert.True(await owned.RefreshAsync(sessions));
+        Assert.Equal(["acme/other", Repo], _gh.Listed.Order(StringComparer.Ordinal));
+        Assert.Single(_gh.Batches); // both sessions' partial PRs in one read
+        Assert.Equal([Pr(12), Pr(14)], _gh.Batches[0].Order(StringComparer.Ordinal));
+        Assert.Equal("failing", owned.Status(Pr(14))!.Checks);
+
+        Assert.False(await owned.RefreshAsync(sessions)); // inside the TTL: nothing to read
+        Assert.Equal(2, _gh.Listed.Count);
+    }
+
+    [Fact]
+    public async Task Refresh_WithoutAToken_ReadsNothing()
+    {
+        _gh.Configured = false;
+
+        Assert.False(await new OwnedPullRequests(_gh, _time).RefreshAsync([(Repo, ["fyrd/a"])]));
+        Assert.Empty(_gh.Listed);
     }
 
     [Fact]
