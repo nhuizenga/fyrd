@@ -53,9 +53,10 @@ public sealed class HubRunnerTests : IDisposable
         return _controller;
     }
 
+    // Tests that are not about the PR wait let the refresh finish, so they never depend on the wall clock.
     private HubRunner Make(IGitHub? gh = null) =>
         new(_cloud, _memory, _personas, _controller, _state, _home.Paths, _time, _ledger, _guard, _pending, _owner,
-            gh is null ? null : new OwnedPullRequests(gh, _time));
+            gh is null ? null : new OwnedPullRequests(gh, _time), prWait: Timeout.InfiniteTimeSpan);
 
     private static CloudSession Hub(string id, string title, string status = "idle", string? role = null,
         string raw = "{}")
@@ -825,26 +826,83 @@ public sealed class HubRunnerTests : IDisposable
         Assert.Equal(4, _cloud.ListEventCalls);
     }
 
+    private static string TurnRaw(string summary, double cost) =>
+        JsonSerializer.Serialize(new
+        {
+            external_metadata = new
+            {
+                post_turn_summary = new { status_category = "completed", recent_action = summary },
+                usage = new { cost_usd = cost },
+            },
+        });
+
     [Fact]
-    public async Task Poll_AnIdleSession_IsReadAtOnce_WhenItsStatusOrUpdatedAtChanges()
+    public async Task Poll_AnIdleSession_IsReadAtOnce_WhenItsStatusChanges_AndOnceMoreOnTheNextPass()
     {
         _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "running", role: "builder"));
         var runner = Make();
         await runner.PollOnceAsync(default);
 
-        // running -> idle: the turn's last events are read on the pass that sees the change.
-        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "idle", role: "builder", raw: """{"updated_at":"2026-11-01T12:00:00Z"}"""));
+        // running -> idle: the turn's last events are read on the pass that sees the change...
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "idle", role: "builder"));
         _cloud.AddAssistantEvent("s1", "e1", Remember("role", "Use pnpm, not npm."));
         await runner.PollOnceAsync(default);
         Assert.Equal(2, _cloud.ListEventCalls);
         Assert.Contains(_memory.List("builder"), m => m.Text == "Use pnpm, not npm.");
 
-        await runner.PollOnceAsync(default);
-        Assert.Equal(2, _cloud.ListEventCalls); // unchanged: skipped
-
-        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "idle", role: "builder", raw: """{"updated_at":"2026-11-01T12:00:05Z"}"""));
+        // ...and once more, in case they lagged the status.
         await runner.PollOnceAsync(default);
         Assert.Equal(3, _cloud.ListEventCalls);
+
+        await runner.PollOnceAsync(default);
+        Assert.Equal(3, _cloud.ListEventCalls); // settled and unchanged: skipped
+    }
+
+    [Fact]
+    public async Task Poll_AnIdleSession_IsReadAtOnce_WhenATurnEndedBetweenTwoPasses()
+    {
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "idle", role: "builder", raw: TurnRaw("first", 0.5)));
+        var runner = Make();
+        await runner.PollOnceAsync(default);
+        await runner.PollOnceAsync(default);
+        Assert.Equal(1, _cloud.ListEventCalls);
+
+        // A whole turn ran between passes: idle at both, but its summary and cost moved.
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "idle", role: "builder", raw: TurnRaw("second", 0.7)));
+        _cloud.AddAssistantEvent("s1", "e1", Remember("role", "Run the linter first."));
+        await runner.PollOnceAsync(default);
+
+        Assert.Equal(2, _cloud.ListEventCalls);
+        Assert.Contains(_memory.List("builder"), m => m.Text == "Run the linter first.");
+    }
+
+    [Fact]
+    public async Task Poll_AFailedReadOfAnIdleSession_IsRetriedOnTheNextPass()
+    {
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "idle", role: "builder"));
+        var runner = Make();
+        await runner.PollOnceAsync(default);
+        _time.Advance(HubRunner.DefaultIdleReadInterval);
+        _cloud.ThrowOnListEventsFor("s1", new CloudSessionApiException(502, "bad gateway"));
+
+        await runner.PollOnceAsync(default); // due by the interval, and fails
+        await runner.PollOnceAsync(default); // still due: the failure did not count as a read
+
+        Assert.Equal(3, _cloud.ListEventCalls);
+    }
+
+    [Fact]
+    public async Task Poll_ARefreshThatFinishesInTime_IsPublished_WithoutRequestingAnotherPoll()
+    {
+        var gh = new StubGitHub();
+        gh.ByRepo["acme/widgets"] = [new("https://github.com/acme/widgets/pull/9", "fyrd/shared-memory")];
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "idle", role: "builder", raw: LiveBuilderRaw));
+
+        await Make(gh).PollOnceAsync(default);
+
+        Assert.Equal(["https://github.com/acme/widgets/pull/9"], _state.Sessions.Single().PullRequests);
+        await Task.Delay(50); // a stray continuation would complete the request on the thread pool
+        Assert.False(_state.PollRequested.IsCompleted);
     }
 
     private static PullRequestHead OpenHead(int n, string head, string @base, string checks = "passing") =>

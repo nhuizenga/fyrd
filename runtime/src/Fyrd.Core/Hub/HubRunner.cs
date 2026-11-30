@@ -21,7 +21,7 @@ public sealed partial class HubRunner(
     /// <summary>
     /// How often an idle session that has not changed is read. Most hub sessions sit idle; reading each of them every pass
     /// made a pass cost one events request per session. An idle session is still read at once when its status changes, when
-    /// the listing's <c>updated_at</c> moves, or on first sight (see <c>Due</c>); a non-idle one every pass.
+    /// its last turn's summary or cost moves, or on first sight (see <c>Due</c>); a non-idle one every pass.
     /// </summary>
     public static readonly TimeSpan DefaultIdleReadInterval = TimeSpan.FromSeconds(60);
 
@@ -50,30 +50,50 @@ public sealed partial class HubRunner(
         public string? After;
         public List<SessionEvent> Recent = [];
         public DateTimeOffset? LastActivity;
-        /// <summary>When its events were last read, and the status and <c>updated_at</c> it was listed with then.</summary>
+        /// <summary>When its events were last read, and the status and <see cref="TurnMark"/> it was listed with then.</summary>
         public DateTimeOffset LastRead;
         public string? ReadStatus;
-        public string? ReadUpdatedAt;
+        public string? ReadMark;
+        /// <summary>The last read was set off by a change: read once more next pass, in case the turn's last events lagged it.</summary>
+        public bool Settle;
+    }
+
+    /// <summary>
+    /// What the listing says about the session's last turn: its <c>post_turn_summary</c> and cumulative <c>usage.cost_usd</c>
+    /// (both in <c>external_metadata</c>). Either moves when a turn ends, even one that started and ended between two passes
+    /// with the status idle at both, so a changed mark means there are events to read. The API carries no update time.
+    /// </summary>
+    private static string TurnMark(JsonElement raw)
+    {
+        if (raw.ValueKind != JsonValueKind.Object || !raw.TryGetProperty("external_metadata", out var meta) || meta.ValueKind != JsonValueKind.Object)
+            return "";
+        var summary = meta.TryGetProperty("post_turn_summary", out var p) ? p.GetRawText() : "";
+        var cost = meta.TryGetProperty("usage", out var u) && u.ValueKind == JsonValueKind.Object && u.TryGetProperty("cost_usd", out var c)
+            ? c.GetRawText() : "";
+        return summary + "|" + cost;
     }
 
     /// <summary>
     /// Whether this pass reads the session's events: on first sight, whenever it is not idle (running, waiting on the owner),
-    /// when its status or listed <c>updated_at</c> changed since the last read, and otherwise once per idle read interval.
-    /// A failed read leaves the last read time alone, so the session is read again next pass.
+    /// when its status or <see cref="TurnMark"/> changed since the last read, on the pass after such a read, and otherwise once
+    /// per idle read interval. A failed read leaves the last read alone, so the session is read again next pass. Reading on a
+    /// changed mark also keeps a skipped window from pairing a new <c>post_turn_summary</c> with an older turn's events (see
+    /// <see cref="HubNotifications.Find"/>).
     /// </summary>
     private bool Due(CloudSession s)
     {
-        if (!_windows.TryGetValue(s.Id, out var w) || w.LastRead == default) return true;
-        if (s.SessionStatus != "idle" || s.SessionStatus != w.ReadStatus) return true;
-        if (Str(s.Raw, "updated_at") is { } updated && updated != w.ReadUpdatedAt) return true;
+        if (!_windows.TryGetValue(s.Id, out var w) || w.LastRead == default || w.Settle) return true;
+        if (s.SessionStatus != "idle" || s.SessionStatus != w.ReadStatus || TurnMark(s.Raw) != w.ReadMark) return true;
         return time.GetUtcNow() - w.LastRead >= (idleReadInterval ?? DefaultIdleReadInterval);
     }
 
     private void MarkRead(CloudSession s, Window w)
     {
+        var mark = TurnMark(s.Raw);
+        w.Settle = w.LastRead != default && s.SessionStatus == "idle" && (s.SessionStatus != w.ReadStatus || mark != w.ReadMark);
         w.LastRead = time.GetUtcNow();
         w.ReadStatus = s.SessionStatus;
-        w.ReadUpdatedAt = Str(s.Raw, "updated_at");
+        w.ReadMark = mark;
     }
 
     private readonly Dictionary<string, Window> _windows = new(StringComparer.Ordinal);
@@ -147,9 +167,10 @@ public sealed partial class HubRunner(
         using var fetchCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         var due = sessions.Where(Due).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
         var fetches = new Fetches(this, sessions, due, fetchCts.Token);
-        await AwaitPrRefreshAsync(sessions, ct);
         try
         {
+            // Inside the try: a pass cancelled while it waits must still observe the reads already started.
+            await AwaitPrRefreshAsync(sessions, ct);
             for (var i = 0; i < sessions.Count; i++)
             {
                 var s = sessions[i];
@@ -254,11 +275,11 @@ public sealed partial class HubRunner(
         state.LastPollAt = time.GetUtcNow();
     }
 
-    /// <summary>One pull request refresh; <c>Seen</c> is set once a pass has published with its results.</summary>
+    /// <summary>One pull request refresh; <c>Watched</c> is set once a pass gave up waiting and asked to poll when it finishes.</summary>
     private sealed class PrRefresh(Task<bool> task)
     {
         public Task<bool> Task { get; } = task;
-        public int Seen;
+        public int Watched;
     }
 
     private PrRefresh? _prRefresh;
@@ -281,11 +302,6 @@ public sealed partial class HubRunner(
                 try { return await ownedPrs.RefreshAsync(targets, ct); }
                 catch (Exception) when (!ct.IsCancellationRequested) { return false; }
             }, ct));
-            _ = started.Task.ContinueWith(t =>
-            {
-                if (t.Status == TaskStatus.RanToCompletion && t.Result && Interlocked.CompareExchange(ref started.Seen, 1, 0) == 0)
-                    state.RequestPoll();
-            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             _prRefresh = refresh = started;
         }
         var wait = prWait ?? DefaultPrWait;
@@ -293,7 +309,12 @@ public sealed partial class HubRunner(
         var done = await System.Threading.Tasks.Task.WhenAny(refresh.Task, System.Threading.Tasks.Task.Delay(wait, time, waitCts.Token));
         waitCts.Cancel();
         ct.ThrowIfCancellationRequested();
-        if (done == refresh.Task) Interlocked.Exchange(ref refresh.Seen, 1);
+        // Only a refresh this pass did not wait out asks for a poll (once): one that finished in time is already published.
+        if (done != refresh.Task && Interlocked.CompareExchange(ref refresh.Watched, 1, 0) == 0)
+            _ = refresh.Task.ContinueWith(t =>
+            {
+                if (t.Status == TaskStatus.RanToCompletion && t.Result) state.RequestPoll();
+            }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
     }
 
     /// <summary>

@@ -12,9 +12,13 @@ public sealed class StubGitHub : IGitHub
 
     public string? DefaultBranch { get; set; } = "main";
 
+    /// <summary>Called inside each listing, while it is in flight.</summary>
+    public Action<string>? OnList { get; set; }
+
     public Task<PullRequestListing> ListAsync(string repo, CancellationToken ct = default)
     {
         Listed.Add(repo);
+        OnList?.Invoke(repo);
         if (Fail is not null) throw Fail;
         return Task.FromResult(new PullRequestListing(DefaultBranch, ByRepo.TryGetValue(repo, out var l) ? l : []));
     }
@@ -35,9 +39,13 @@ public sealed class StubGitHub : IGitHub
     /// <summary>PRs a batch read leaves out, as GitHub does for a PR it does not find.</summary>
     public HashSet<string> Missing { get; } = [];
 
+    /// <summary>When set, every read of more than one PR fails with it (a heavy query timing out); single reads still work.</summary>
+    public Exception? BatchFail { get; set; }
+
     public async Task<IReadOnlyDictionary<string, PullRequestStatus>> GetManyAsync(IReadOnlyList<string> urls, CancellationToken ct = default)
     {
         Batches.Add(urls.ToArray());
+        if (BatchFail is not null && urls.Count > 1) throw BatchFail;
         var found = new Dictionary<string, PullRequestStatus>(StringComparer.Ordinal);
         foreach (var url in urls)
             if (!Missing.Contains(url)) found[url] = await GetAsync(url, ct);
@@ -294,6 +302,31 @@ public sealed class OwnedPullRequestsTests
         Assert.Single(_gh.Batches);
         Assert.Equal("failing", owned.Status(Pr(1))!.Checks);
         Assert.Equal("none", owned.Status(Pr(2))!.Checks);
+    }
+
+    [Fact]
+    public async Task Find_AFailedBatch_IsRetriedOnePrAtATime()
+    {
+        PartialPrs(1, 3);
+        _gh.BatchFail = new GitHubException("GitHub answered 502");
+        var owned = new OwnedPullRequests(_gh, _time);
+
+        await owned.FindAsync(Repo, ["fyrd/a"]);
+
+        Assert.Equal([3, 1, 1, 1], _gh.Batches.Select(b => b.Length));
+        Assert.All(Enumerable.Range(1, 3), n => Assert.Equal("failing", owned.Status(Pr(n))!.Checks));
+    }
+
+    [Fact]
+    public async Task Invalidate_WhileAListingIsInFlight_MakesTheNextFindListAgain()
+    {
+        var owned = new OwnedPullRequests(_gh, _time);
+        _gh.OnList = repo => { _gh.OnList = null; owned.Invalidate(repo); }; // a console merge lands mid-read
+
+        await owned.FindAsync(Repo, ["fyrd/a"]);
+        await owned.FindAsync(Repo, ["fyrd/a"]);
+
+        Assert.Equal(2, _gh.Listed.Count);
     }
 
     [Fact]
