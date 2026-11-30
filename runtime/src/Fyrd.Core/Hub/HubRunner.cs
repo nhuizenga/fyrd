@@ -16,8 +16,15 @@ public sealed partial class HubRunner(
     ICloudSessions cloud, HubMemory memory, HubPersonas personas, ControllerManager controller,
     HubState state, FyrdPaths paths, TimeProvider time, CostLedger ledger, CostGuard guard, PendingMemory pending,
     IOwnerMessages owner, OwnedPullRequests? ownedPrs = null, NotificationDismissals? dismissals = null,
-    SessionPullRequests? sessionPrs = null, TimeSpan? prWait = null)
+    SessionPullRequests? sessionPrs = null, TimeSpan? prWait = null, TimeSpan? idleReadInterval = null)
 {
+    /// <summary>
+    /// How often an idle session that has not changed is read. Most hub sessions sit idle; reading each of them every pass
+    /// made a pass cost one events request per session. An idle session is still read at once when its status changes, when
+    /// its last turn's summary or cost moves, or on first sight (see <c>Due</c>); a non-idle one every pass.
+    /// </summary>
+    public static readonly TimeSpan DefaultIdleReadInterval = TimeSpan.FromSeconds(60);
+
     /// <summary>
     /// How long a pass waits for its pull request refresh before publishing with the cached statuses. GitHub reads take
     /// seconds; sessions, questions and notifications must not wait on them. A refresh that runs longer requests a poll.
@@ -43,6 +50,50 @@ public sealed partial class HubRunner(
         public string? After;
         public List<SessionEvent> Recent = [];
         public DateTimeOffset? LastActivity;
+        /// <summary>When its events were last read, and the status and <see cref="TurnMark"/> it was listed with then.</summary>
+        public DateTimeOffset LastRead;
+        public string? ReadStatus;
+        public string? ReadMark;
+        /// <summary>The last read was set off by a change: read once more next pass, in case the turn's last events lagged it.</summary>
+        public bool Settle;
+    }
+
+    /// <summary>
+    /// What the listing says about the session's last turn: its <c>post_turn_summary</c> and cumulative <c>usage.cost_usd</c>
+    /// (both in <c>external_metadata</c>). Either moves when a turn ends, even one that started and ended between two passes
+    /// with the status idle at both, so a changed mark means there are events to read. The API carries no update time.
+    /// </summary>
+    private static string TurnMark(JsonElement raw)
+    {
+        if (raw.ValueKind != JsonValueKind.Object || !raw.TryGetProperty("external_metadata", out var meta) || meta.ValueKind != JsonValueKind.Object)
+            return "";
+        var summary = meta.TryGetProperty("post_turn_summary", out var p) ? p.GetRawText() : "";
+        var cost = meta.TryGetProperty("usage", out var u) && u.ValueKind == JsonValueKind.Object && u.TryGetProperty("cost_usd", out var c)
+            ? c.GetRawText() : "";
+        return summary + "|" + cost;
+    }
+
+    /// <summary>
+    /// Whether this pass reads the session's events: on first sight, whenever it is not idle (running, waiting on the owner),
+    /// when its status or <see cref="TurnMark"/> changed since the last read, on the pass after such a read, and otherwise once
+    /// per idle read interval. A failed read leaves the last read alone, so the session is read again next pass. Reading on a
+    /// changed mark also keeps a skipped window from pairing a new <c>post_turn_summary</c> with an older turn's events (see
+    /// <see cref="HubNotifications.Find"/>).
+    /// </summary>
+    private bool Due(CloudSession s)
+    {
+        if (!_windows.TryGetValue(s.Id, out var w) || w.LastRead == default || w.Settle) return true;
+        if (s.SessionStatus != "idle" || s.SessionStatus != w.ReadStatus || TurnMark(s.Raw) != w.ReadMark) return true;
+        return time.GetUtcNow() - w.LastRead >= (idleReadInterval ?? DefaultIdleReadInterval);
+    }
+
+    private void MarkRead(CloudSession s, Window w)
+    {
+        var mark = TurnMark(s.Raw);
+        w.Settle = w.LastRead != default && s.SessionStatus == "idle" && (s.SessionStatus != w.ReadStatus || mark != w.ReadMark);
+        w.LastRead = time.GetUtcNow();
+        w.ReadStatus = s.SessionStatus;
+        w.ReadMark = mark;
     }
 
     private readonly Dictionary<string, Window> _windows = new(StringComparer.Ordinal);
@@ -114,7 +165,8 @@ public sealed partial class HubRunner(
 
         // The reads are the slow part and independent, so they overlap; everything that touches shared state stays sequential.
         using var fetchCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        var fetches = new Fetches(this, sessions, fetchCts.Token);
+        var due = sessions.Where(Due).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        var fetches = new Fetches(this, sessions, due, fetchCts.Token);
         try
         {
             // Inside the try: a pass cancelled while it waits must still observe the reads already started.
@@ -127,6 +179,7 @@ public sealed partial class HubRunner(
                 try
                 {
                     var w = await PollSessionAsync(s, fetches.Take(s), ct);
+                    if (due.Contains(s.Id)) MarkRead(s, w);
                     var owned = OwnedSet.Empty;
                     if (ownedPrs is not null)
                     {
@@ -276,12 +329,15 @@ public sealed partial class HubRunner(
         private readonly CancellationToken _ct;
         private readonly SemaphoreSlim _gate = new(FetchConcurrency);
         private readonly Dictionary<string, Task<List<SessionEvent>>> _tasks = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _due;
+        private static readonly Task<List<SessionEvent>> Nothing = Task.FromResult(new List<SessionEvent>());
         private int _started;
         private int _taken;
 
-        public Fetches(HubRunner runner, IReadOnlyList<CloudSession> sessions, CancellationToken ct)
+        /// <param name="due">The sessions this pass reads; any other one is taken as having no new events.</param>
+        public Fetches(HubRunner runner, IReadOnlyList<CloudSession> sessions, HashSet<string> due, CancellationToken ct)
         {
-            (_runner, _sessions, _ct) = (runner, sessions, ct);
+            (_runner, _sessions, _due, _ct) = (runner, sessions, due, ct);
             Pump(0);
         }
 
@@ -290,7 +346,7 @@ public sealed partial class HubRunner(
             while (_started < _sessions.Count && _started < consumed + ReadAhead)
             {
                 var id = _sessions[_started++].Id;
-                if (_tasks.ContainsKey(id)) continue; // a duplicate id shares the first read
+                if (!_due.Contains(id) || _tasks.ContainsKey(id)) continue; // not read this pass, or a duplicate id sharing the first read
                 var after = _runner._windows.TryGetValue(id, out var w) ? w.After : null;
                 _tasks.Add(id, Task.Run(async () =>
                 {
@@ -304,6 +360,7 @@ public sealed partial class HubRunner(
         public Task<List<SessionEvent>> Take(CloudSession s)
         {
             Pump(++_taken);
+            if (!_due.Contains(s.Id)) return Nothing;
             if (_tasks.Remove(s.Id, out var t)) return t;
             // Only a duplicate id gets here: its first read was already taken.
             return _runner.FetchAfterAsync(s.Id, _runner._windows.TryGetValue(s.Id, out var w) ? w.After : null, _ct);
