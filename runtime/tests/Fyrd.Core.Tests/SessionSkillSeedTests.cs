@@ -105,6 +105,7 @@ public sealed class SessionSkillSeedTests(ITestOutputHelper output) : IDisposabl
         var builder = Builder().Definition;
         Assert.Contains("In a dbt project, also load the Validate dbt skill (`fyrd:validate-dbt`) and run its checks; if you can't load it, name them as not run.", Section(builder, "# Build rules"), StringComparison.Ordinal);
         Assert.Contains("how it was tested, any Validate dbt report,", Section(builder, "# Build rules"), StringComparison.Ordinal);
+        Assert.Contains("Load `fyrd:github` before any GitHub call.", Section(builder, "# Build rules"), StringComparison.Ordinal);
         Assert.Contains("load Validate dbt (`fyrd:validate-dbt`) and do its Builder part", Section(builder, "# Your job"), StringComparison.Ordinal);
     }
 
@@ -173,7 +174,7 @@ public sealed class SessionSkillSeedTests(ITestOutputHelper output) : IDisposabl
             "- The review you post yourself in step 7, and each reply you post on a thread, comes back as a review-comment event authored by you: it is not new work, so don't start a worker for it. Act only on comments and reviews from others.\n",
             "A fix made after your report is validated but not re-reviewed unless the owner asks; say in your reply that the new head is unreviewed, and, if the PR had approvals and the base branch's rules dismiss stale ones (`dismiss_stale_reviews_on_push` in `GET /repos/{owner}/{repo}/rules/branches/{base}`), that the push dismissed them and who must approve again.",
             "- A PR removed from the merge queue has a failing check: start an Investigator subagent on the merge-group run that removed it before you name a cause, and if the cause is outside the PR, say so and ask the owner whether to re-queue.\n",
-            "- Queueing a PR (enabling auto-merge) is merging it: do it only on a plain owner turn that asks for it, and then queue it with `fyrd gh auto-merge` (the `fyrd:github` skill) rather than the merge endpoint, so the PR still waits for its required checks.\n",
+            "- Queueing a PR (enabling auto-merge) is merging it: do it only on a plain owner turn that asks for it, and then queue it with `fyrd gh auto-merge ... --expected-head <the head you validated and reviewed>` (the `fyrd:github` skill) rather than the merge endpoint, so the PR still waits for its required checks.\n",
             "- When a PR is merged or closed, call `mcp__claude-code-remote__unsubscribe_pr_activity` for it. When every PR is merged or closed, stop.",
         })
             Assert.Contains(rule, events, StringComparison.Ordinal);
@@ -231,7 +232,6 @@ public sealed class SessionSkillSeedTests(ITestOutputHelper output) : IDisposabl
     /// What a Builder session is given, in words: without the confirmed plugin setup script every rule is inline; with
     /// it, the skills are a line each, so the installed prompt is the smaller.
     /// </summary>
-
     [Fact]
     public void TheBuildersPrompt_IsSmallerOnceTheSkillsAreInstalled()
     {
