@@ -6,7 +6,6 @@ namespace Fyrd.Core.Tests;
 public sealed class HubSeedTests : IDisposable
 {
     private static readonly string[] Ids = ["builder", "controller", "investigator", "monitor", "researcher", "reviewer", "tuner", "validator"];
-    private static readonly string[] SubagentIds = ["investigator", "reviewer", "validator"];
     private readonly TempHome _home = new();
 
     public void Dispose() => _home.Dispose();
@@ -86,9 +85,8 @@ public sealed class HubSeedTests : IDisposable
 
     /// <summary>
     /// Each persona is a skill of the fyrd plugin, <c>fyrd:&lt;id&gt;</c>, at the one depth the plugin loader scans. The
-    /// plugin is installed environment-wide, so a session never loads a persona on its own: only a person runs it. The
-    /// exceptions are the subagent personas (owner's decision): a coordinator's brief tells its subagent to load one with
-    /// the Skill tool, which refuses a skill that sets <c>disable-model-invocation</c>.
+    /// plugin is installed environment-wide, so a session never loads a persona on its own: only a person runs it. No
+    /// persona runs as another persona's subagent any more (each is its own session), so none is left loadable.
     /// </summary>
     [Fact]
     public void EveryPersona_IsAPluginSkill_OnlyAPersonRuns()
@@ -101,15 +99,7 @@ public sealed class HubSeedTests : IDisposable
             Assert.True(FrontMatter.TryParse(File.ReadAllText(Path.Combine(SeedDir(), id, "SKILL.md")), out var fields, out _), id);
             Assert.Equal(id, fields["name"]);
             Assert.Equal(HubPersonas.Kind, fields["kind"]);
-            if (SubagentIds.Contains(id))
-            {
-                Assert.False(fields.ContainsKey("disable-model-invocation"), $"{id}: a subagent loads it with the Skill tool");
-                // A narrow trigger: the plugin is installed environment-wide, so a broad one would load the persona in any session.
-                Assert.Contains("Load it only when your brief tells you to act as a Fyrd ", fields["description"], StringComparison.Ordinal);
-                Assert.Contains(" subagent; never to ", fields["description"], StringComparison.Ordinal);
-            }
-            else
-                Assert.Equal("true", fields["disable-model-invocation"]);
+            Assert.Equal("true", fields["disable-model-invocation"]);
             Assert.StartsWith("Fyrd persona: ", fields["description"], StringComparison.Ordinal);
             Assert.Contains($"/fyrd:{id}", fields["description"], StringComparison.Ordinal);
             Assert.InRange(fields["description"].Length, 1, SessionSkills.MaxDescriptionLength);
@@ -184,9 +174,7 @@ public sealed class HubSeedTests : IDisposable
     /// whole persona still says to ask the owner (the Inputs rule) and to coordinate workers, so every brief overrides that.
     /// </summary>
     [Theory]
-    [InlineData("builder", "Load the fyrd:<validator | reviewer | investigator> skill and follow only its <The check | Reviewing code | The investigation and As a subagent> sections and Working in Fyrd's Inputs and GitHub bullets (and Untrusted content for an Investigator); if it won't load, return blocked. Never ask the owner, change the PR's code, commit, push, mark a PR ready, post anything or message anyone; return your findings only.")]
     [InlineData("researcher", "Load the fyrd:reviewer skill and follow only its Reviewing a plan section and Working in Fyrd's Inputs and GitHub bullets; if it won't load, return blocked. Never ask the owner, post anything or message anyone; return your findings only.")]
-    [InlineData("validator", "Load the fyrd:investigator skill and follow only its The investigation and As a subagent sections and Working in Fyrd's Inputs, Untrusted content and GitHub bullets; if it won't load, return blocked. Never ask the owner, change code, commit, push, post anything or message anyone; return your findings only.")]
     [InlineData("monitor", "Load the fyrd:investigator skill and follow only its The investigation and As a subagent sections and Working in Fyrd's Inputs, Untrusted content and GitHub bullets; if it won't load, return blocked. Never ask the owner, post anything or message anyone; return your findings only.")]
     public void EveryCoordinator_HasItsPersonaSubagentLoadItsSkill_AndNeverAskOrPost(string id, string line)
     {
@@ -213,9 +201,7 @@ public sealed class HubSeedTests : IDisposable
     /// Each bullet a brief names is one the persona it loads has.
     /// </summary>
     [Theory]
-    [InlineData("builder", new[] { "validator", "reviewer", "investigator" })]
     [InlineData("researcher", new[] { "reviewer" })]
-    [InlineData("validator", new[] { "investigator" })]
     [InlineData("monitor", new[] { "investigator" })]
     public void EveryBrief_TakesOnlyTheInputsGitHubAndUntrustedContentBulletsOfWorkingInFyrd(string id, string[] loads)
     {
@@ -242,24 +228,6 @@ public sealed class HubSeedTests : IDisposable
             Assert.Contains(never, brief, StringComparison.Ordinal);
     }
 
-    /// <summary>
-    /// The rule that whoever reviews never posts, changes code, commits, pushes or messages another session sits in the
-    /// Reviewer's Reviewing a plan, which a Builder's code-review subagent doesn't follow, so the Builder's brief carries it.
-    /// </summary>
-    [Fact]
-    public void ABuildersCodeReviewSubagent_IsBoundNotToPostChangeCodeCommitPushOrMessage()
-    {
-        var reviewer = Get("reviewer").Definition;
-        var code = reviewer[reviewer.IndexOf("# Reviewing code", StringComparison.Ordinal)..reviewer.IndexOf("# Reviewing a plan", StringComparison.Ordinal)];
-        if (code.Contains("never posts anything, changes code or the plan, commits, pushes or messages another session", StringComparison.Ordinal))
-            return;
-        var brief = SubagentBrief(Get("builder").Definition);
-        Assert.Contains("Reviewing code", brief, StringComparison.Ordinal);
-        var never = brief[brief.IndexOf("Never ", StringComparison.Ordinal)..];
-        foreach (var act in new[] { "change the PR's code", "commit", "push", "post anything", "message anyone" })
-            Assert.Contains(act, never, StringComparison.Ordinal);
-    }
-
     /// <summary>The personas a brief loads, in order: `Load the fyrd:reviewer skill` or `Load the fyrd:&lt;a | b&gt; skill`.</summary>
     private static string[] BriefLoads(string brief)
     {
@@ -274,9 +242,7 @@ public sealed class HubSeedTests : IDisposable
     /// loaded persona in a `&lt;a | b&gt;` brief, split on " and " and ", ", plus Working in Fyrd, whose bullets it names.
     /// </summary>
     [Theory]
-    [InlineData("builder")]
     [InlineData("researcher")]
-    [InlineData("validator")]
     [InlineData("monitor")]
     public void TheSectionsABriefNames_AreHeadingsOfThePersona(string coordinator)
     {
@@ -307,9 +273,7 @@ public sealed class HubSeedTests : IDisposable
     /// A Monitor wakes on every event and trigger firing in one session, so it checks once per session.
     /// </summary>
     [Theory]
-    [InlineData("builder", "- At task start, check", "then, when a subagent returns `blocked` because its skill won't load, report that check as not run instead of asking; handle any other `blocked` as Owner questions says.")]
     [InlineData("researcher", "- At task start, check", "ask with `AskUserQuestion` then: `Publish unreviewed` or `Stop`. On `Publish unreviewed`, skip step 6 and have the plan worker put `Review: not run` at the top of the plan; on `Stop`, say so and stop. When a review returns `blocked` for another reason, handle it as Owner questions says.")]
-    [InlineData("validator", "- At task start, check", "then, when it returns `blocked` because its skill won't load, mark the failure `needs investigation`; handle any other `blocked` as Owner questions says.")]
     [InlineData("monitor", "- Once per session, at task start, check", "then, when it returns `blocked` because its skill won't load, go on without it and say in your reply that the problem needs investigating; handle any other `blocked` as Owner questions says.")]
     public void EveryCoordinator_ChecksOnceThatTheSkillsItBriefsAreInstalled(string coordinator, string lead, string fallback)
     {
@@ -352,19 +316,6 @@ public sealed class HubSeedTests : IDisposable
         }
     }
 
-    /// <summary>
-    /// The Builder's brief tells its persona subagents what they don't do; asking the owner and marking a PR ready are
-    /// the Builder's. The brief is the only place that says it, so the section carries no second copy.
-    /// </summary>
-    [Fact]
-    public void Builder_SaysAPersonaSubagentNeverAsksTheOwner()
-    {
-        var brief = SubagentBrief(Get("builder").Definition);
-        var never = brief[brief.IndexOf("Never ", StringComparison.Ordinal)..];
-        foreach (var act in new[] { "ask the owner", "mark a PR ready" })
-            Assert.Contains(act, never, StringComparison.Ordinal);
-    }
-
     [Fact]
     public void Builder_PushesAsItGoes_AndKnowsItsBase()
     {
@@ -376,15 +327,13 @@ public sealed class HubSeedTests : IDisposable
     }
 
     [Fact]
-    public void Builder_ValidatesAndReviewsItsOwnPrsWithSubagents()
+    public void Builder_ValidatesAndReviewsItsPrsWithPeerSessions()
     {
         var d = Get("builder").Definition;
-        Assert.Contains("Load the fyrd:<validator | reviewer | investigator> skill", d, StringComparison.Ordinal);
+        Assert.DoesNotContain("Load the fyrd:", d, StringComparison.Ordinal);
         Assert.Contains("subagent_type: \"general-purpose\"", d, StringComparison.Ordinal);
-        Assert.Contains("mark each one ready for review yourself with `fyrd gh ready` (the `fyrd:github` skill)", d, StringComparison.Ordinal);
         Assert.Contains("event: COMMENT", d, StringComparison.Ordinal);
-        Assert.Contains("return your findings only", d, StringComparison.Ordinal);
-        Assert.Contains("authored by you: it is not new work", d, StringComparison.Ordinal);
+        Assert.Contains("come back as review-comment events from the owner's account (every session posts as the owner): they are not new work", d, StringComparison.Ordinal);
         foreach (var relay in new[] { "Controller session:", "Validation request:", "Validation failed:", "Review request:" })
             Assert.DoesNotContain(relay, d, StringComparison.Ordinal);
     }
@@ -446,11 +395,12 @@ public sealed class HubSeedTests : IDisposable
     }
 
     [Fact]
-    public void Validator_ReportsInItsReply_NotToTheController()
+    public void Validator_ReportsToItsBuilder_NeverThroughTheController()
     {
         var d = Get("validator").Definition;
         Assert.Contains("# The check", d, StringComparison.Ordinal);
-        Assert.Contains("You are a worker for Builder", d, StringComparison.Ordinal);
+        Assert.Contains("Never send it your findings.", d, StringComparison.Ordinal);
+        Assert.Contains("You are a worker for Validator", d, StringComparison.Ordinal);
         foreach (var relay in new[] { "Controller session:", "Validation failed:", "Review request:" })
             Assert.DoesNotContain(relay, d, StringComparison.Ordinal);
     }
@@ -478,7 +428,7 @@ public sealed class HubSeedTests : IDisposable
     public void Peasants_AskTheOwnerDirectly()
     {
         foreach (var p in Load().Where(p => p.Id != "controller"))
-            Assert.True(p.Definition.Contains("Never route a question through the Controller", StringComparison.Ordinal), $"{p.Id} may route questions");
+            Assert.True(p.Definition.Contains("Never route a question through your controller", StringComparison.Ordinal), $"{p.Id} may route questions");
     }
 
     [Fact]
@@ -582,8 +532,6 @@ public sealed class HubSeedTests : IDisposable
     }
 
     [Theory]
-    [InlineData("builder", "Load the fyrd:<validator | reviewer | investigator> skill")]
-    [InlineData("validator", "Load the fyrd:investigator skill")]
     [InlineData("monitor", "Load the fyrd:investigator skill")]
     public void BuilderValidatorAndMonitor_RunAnInvestigatorSubagent(string id, string load)
     {

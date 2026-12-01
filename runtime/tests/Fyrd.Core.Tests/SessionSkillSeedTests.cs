@@ -163,7 +163,7 @@ public sealed class SessionSkillSeedTests(ITestOutputHelper output) : IDisposabl
         })
             Assert.DoesNotContain(gone, d, StringComparison.Ordinal);
         // What every Builder needs on every task stays.
-        foreach (var kept in new[] { "# Your job", "# Build rules", "# Pull request hygiene", "# Base branch", "# Persona subagents", "# Pull request events", "# Workers", "# Working in Fyrd", "# Who is talking to you", "# Memory" })
+        foreach (var kept in new[] { "# Your job", "# Build rules", "# Pull request hygiene", "# Base branch", "# Peers", "# Pull request events", "# Workers", "# Working in Fyrd", "# Who is talking to you", "# Memory" })
             Assert.Contains(kept, d, StringComparison.Ordinal);
         Assert.Contains("use a stack of PRs (see Stacked pull requests)", d, StringComparison.Ordinal);
         Assert.Contains("or a native stack of draft PRs (see Stacked pull requests)", d, StringComparison.Ordinal);
@@ -171,14 +171,14 @@ public sealed class SessionSkillSeedTests(ITestOutputHelper output) : IDisposabl
         var events = d[d.IndexOf("# Pull request events\n", StringComparison.Ordinal)..d.IndexOf("\n# Workers\n", StringComparison.Ordinal)];
         foreach (var rule in new[]
         {
-            "- The review you post yourself in step 7, and each reply you post on a thread, comes back as a review-comment event authored by you: it is not new work, so don't start a worker for it. Act only on comments and reviews from others.\n",
+            "- Your Reviewer's review and replies, and each reply you post on a thread, come back as review-comment events from the owner's account (every session posts as the owner): they are not new work, so don't start a worker for them; your Reviewer's message is. Act only on comments and reviews from others.\n",
             "A fix made after your report is validated but not re-reviewed unless the owner asks; say in your reply that the new head is unreviewed, and, if the PR had approvals and the base branch's rules dismiss stale ones (`dismiss_stale_reviews_on_push` in `GET /repos/{owner}/{repo}/rules/branches/{base}`), that the push dismissed them and who must approve again.",
-            "- A PR removed from the merge queue has a failing check: start an Investigator subagent on the merge-group run that removed it before you name a cause, and if the cause is outside the PR, say so and ask the owner whether to re-queue.\n",
+            "- A PR removed from the merge queue has a failing check: ask your controller for an investigator for the merge-group run that removed it before you name a cause, and if the cause is outside the PR, say so and ask the owner whether to re-queue.\n",
             "- Queueing a PR (enabling auto-merge) is merging it: do it only on a plain owner turn that asks for it, and then queue it with `fyrd gh auto-merge ... --expected-head <the head you validated and reviewed>` (the `fyrd:github` skill) rather than the merge endpoint, so the PR still waits for its required checks.\n",
             "- When a PR is merged or closed, call `mcp__claude-code-remote__unsubscribe_pr_activity` for it. When every PR is merged or closed, stop.",
         })
             Assert.Contains(rule, events, StringComparison.Ordinal);
-        Assert.Contains("`event: COMMENT`; never approve or request changes). Then start a fresh worker", d, StringComparison.Ordinal);
+        Assert.Contains("`event: COMMENT`) and messages you that it's posted. Start a fresh worker", d, StringComparison.Ordinal);
         Assert.Contains("Never run two workers on the same branch.", d, StringComparison.Ordinal);
     }
 
