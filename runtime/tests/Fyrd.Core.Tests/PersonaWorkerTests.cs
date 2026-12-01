@@ -29,7 +29,7 @@ public sealed class PersonaWorkerTests : IDisposable
         {
             var d = Def(id);
             Assert.Contains("# Workers", d, StringComparison.Ordinal);
-            Assert.Contains("subagent_type: \"general-purpose\"` (never `\"fork\"`)", d, StringComparison.Ordinal);
+            Assert.Contains("subagent_type: \"general-purpose\"` (never `\"fork\"`: a fork inherits your whole conversation", d, StringComparison.Ordinal);
             Assert.DoesNotContain("subagent_type: \"fork\"`,", d, StringComparison.Ordinal);
             Assert.DoesNotContain("inherits everything", d, StringComparison.Ordinal);
             Assert.Contains("is all a worker knows", d, StringComparison.Ordinal);

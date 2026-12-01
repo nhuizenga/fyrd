@@ -99,6 +99,7 @@ Only files git tracks, and of those only what the plugin uses at runtime:
 - `skills/` (every skill, with `checkouts/checkouts.mjs`, `tuner/ledger.html` and `persona-seed-history.json`, which
   the console reads to seed personas)
 - `scripts/fyrd.mjs`, which the commands run, and `scripts/lib.mjs`, which it imports
+- `bin/fyrd`, the `fyrd` command Claude Code puts on a session's PATH, which runs `skills/github/gh.mjs` for `fyrd gh`
 - `docs/*.md`, the user guides (`session-skills.md` is also shown in the console)
 - `README.md` and `LICENSE`
 

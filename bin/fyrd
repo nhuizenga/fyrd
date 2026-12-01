@@ -1,0 +1,53 @@
+#!/usr/bin/env node
+// The plugin's `fyrd` command on a session's PATH (Claude Code adds a plugin's bin/ to the Bash tool's PATH).
+//   fyrd gh <subcommand> ...   the GitHub operations of the fyrd:github skill (skills/github/gh.mjs)
+// Anything else goes to the next `fyrd` on PATH (the Fyrd tool, if installed), so this file never hides it.
+// Loop guards (two plugin copies, say two versions, can both be on PATH): a candidate that is itself one of these
+// wrappers (it carries the marker below) is skipped, and FYRD_BIN_SHIM is set before the hand-off and refused when found.
+// Needs Node 22.7+ or 20.19+ (an ES module with top-level await, loaded without a package.json).
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const MARKER = "fyrd-plugin-bin-shim"; // in this file so a copy of it can be told from the real `fyrd`
+const self = fs.realpathSync(fileURLToPath(import.meta.url));
+function isShim(file) {
+  try {
+    const fd = fs.openSync(file, "r");
+    try {
+      const buf = Buffer.alloc(4096);
+      return buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, 0)).toString("latin1").includes(MARKER);
+    } finally { fs.closeSync(fd); }
+  } catch { return false; }
+}
+const args = process.argv.slice(2);
+
+if (args[0] === "gh") {
+  const { main } = await import(pathToFileURL(path.join(path.dirname(self), "..", "skills", "github", "gh.mjs")).href);
+  process.exitCode = main(args.slice(1));
+} else {
+  if (process.env.FYRD_BIN_SHIM) {
+    process.stderr.write("fyrd: the plugin's `fyrd` was reached again while handing a command to the next `fyrd` on PATH; refusing to loop.\n");
+    process.exit(2);
+  }
+  const win = process.platform === "win32";
+  const names = win ? ["fyrd.exe", "fyrd.cmd", "fyrd.bat"] : ["fyrd"];
+  let other = null;
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)) {
+    for (const n of names) {
+      const file = path.join(dir, n);
+      try {
+        if (fs.statSync(file).isFile() && fs.realpathSync(file) !== self && !isShim(file)) { other = file; break; }
+      } catch { /* not there */ }
+    }
+    if (other) break;
+  }
+  if (!other) {
+    process.stderr.write("Usage: fyrd gh <subcommand> ... (see the fyrd:github skill). No other `fyrd` command is on PATH.\n");
+    process.exitCode = 2;
+  } else {
+    const r = spawnSync(other, args, { stdio: "inherit", env: { ...process.env, FYRD_BIN_SHIM: "1" }, shell: win && /\.(cmd|bat)$/i.test(other) });
+    process.exitCode = r.status ?? 1;
+  }
+}
