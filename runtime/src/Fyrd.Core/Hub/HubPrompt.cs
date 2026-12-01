@@ -62,7 +62,7 @@ public static partial class HubPrompt
     public const string ControllerSkillsIntro =
         "Your request skills are skills of the fyrd plugin in your session, not text here. Before you act on a request a line below covers, load its skill with the Skill tool. "
         + "If the fyrd: skills are not in your skill list, this session started before the plugin was installed: do not act on the request, "
-        + "and tell the owner to start a new controller from the New controller form in the Fyrd console's Sessions screen.";
+        + "and tell the owner to start a new controller from New controller at the top of the session list in the Fyrd console's Sessions screen.";
 
     /// <summary>
     /// The request skills as one block of lines, a line per skill with the name the Controller loads it by

@@ -232,6 +232,21 @@ public sealed class ControllerManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task Start_NameTakenByALiveTitle_GetsSuffix()
+    {
+        // A renamed controller keeps its old registry name, and any session can be renamed to a launch-style name:
+        // the registry's names and the live titles are both taken.
+        _registry.Upsert(new ControllerEntry("session_old", "controller-2612011000", "", Now));
+        _owner.HoldCreate = new TaskCompletionSource();
+        var m = Make();
+        var a = m.Start(new LaunchRequest("claude-sonnet-5-5", "one"), Ids("session_old", "session_x"),
+            ["Docs rework", "controller-2612011430"]);
+        Assert.Equal("controller-2612011430-2", a.Name);
+        _owner.HoldCreate.SetResult();
+        await m.WhenIdle();
+    }
+
+    [Fact]
     public void NameFor_SkipsTakenSuffixes()
     {
         Assert.Equal("controller-2612011430-3",

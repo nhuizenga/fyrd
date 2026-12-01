@@ -98,21 +98,24 @@ export function useAttachments() {
 
 export type Attachments = ReturnType<typeof useAttachments>;
 
-/** Drop and paste handlers for the element that wraps a message box. */
+/**
+ * Drop and paste handlers for the element that wraps a message box. While `disabled` (sending, or a box that takes no
+ * files) a dropped or pasted file is still swallowed: left alone, the browser would open the file in place of the console.
+ */
 export function attachmentHandlers(att: Attachments, disabled = false) {
   return {
     onDragOver: (e: DragEvent) => {
-      if (!disabled && e.dataTransfer?.types.includes("Files")) e.preventDefault();
+      if (e.dataTransfer?.types.includes("Files")) e.preventDefault();
     },
     onDrop: (e: DragEvent) => {
-      if (disabled || !e.dataTransfer?.files.length) return;
+      if (!e.dataTransfer?.files.length) return;
       e.preventDefault();
-      att.add([...e.dataTransfer.files]);
+      if (!disabled) att.add([...e.dataTransfer.files]);
     },
     onPaste: (e: ClipboardEvent) => {
-      if (disabled || !e.clipboardData?.files.length) return;
+      if (!e.clipboardData?.files.length) return;
       e.preventDefault(); // a pasted file; pasted text still goes into the box
-      att.add([...e.clipboardData.files]);
+      if (!disabled) att.add([...e.clipboardData.files]);
     },
   };
 }
