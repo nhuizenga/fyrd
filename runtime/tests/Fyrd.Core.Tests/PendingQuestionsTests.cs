@@ -78,4 +78,16 @@ public sealed class PendingQuestionsTests
 
     [Fact]
     public void Find_NoEvents_None() => Assert.Empty(PendingQuestions.Find("s1", "t", []));
+
+    [Fact]
+    public void Find_SessionWithUiEventsAndAnsweredRequest_OnlyTheOpenQuestion()
+    {
+        var events = FixtureEvents.Load("ask-user-with-ui-events.json");
+
+        var q = Assert.Single(PendingQuestions.Find("s1", "researcher", events));
+
+        Assert.Equal("toolu_B", q.ToolUseId);
+        Assert.Equal(["Explicit per table (Recommended)", "Auto-propagate along joins", "Only the defined table"], q.Options);
+        Assert.All(q.Descriptions!, d => Assert.False(string.IsNullOrWhiteSpace(d)));
+    }
 }

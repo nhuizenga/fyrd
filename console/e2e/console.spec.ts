@@ -184,6 +184,37 @@ test.describe("Sessions", () => {
     await expect.poll(() => sent).toContainEqual({ url: "/api/hub/questions/session_b2%3Areq1%3A0/answer", body: { text: "reStructuredText" } });
   });
 
+  test("long option descriptions keep the answer buttons a stacked, clickable list (single and multi select)", async ({ page }) => {
+    const long = "A rule applies only to the table it's defined on. Facts declare their own rule, and may reuse a dim's rule with a short `inherit: <join name>` form. The validator flags a fact that joins a policied dim with no rule, so a gap can't ship silently.";
+    const options = ["Explicit per table (Recommended)", "Auto-propagate along joins", "Only the defined table"];
+    const single = { ...QUESTION, options, descriptions: [long, long, long] };
+    const { sent } = await mockApi(page, { transcripts: { session_b2: docsTranscript() }, questions: [single] });
+    await page.goto("/#/sessions/session_b2");
+    const card = page.getByRole("region", { name: "Question waiting for you" });
+    const boxes = await Promise.all(options.map(async (o) => box(card.getByRole("button", { name: o }))));
+    // One column: same left edge, each below the one before, and each description sits under its own button.
+    for (const [i, b] of boxes.entries()) {
+      expect(b.x).toBe(boxes[0].x);
+      if (i > 0) expect(b.y).toBeGreaterThan(boxes[i - 1].y + boxes[i - 1].height);
+    }
+    expect((await box(card.getByText(long).first())).y).toBeGreaterThan(boxes[0].y + boxes[0].height - 1);
+    expect((await box(card.getByText(long).first())).y).toBeLessThan(boxes[1].y);
+    await card.getByRole("button", { name: options[1] }).click();
+    await expect.poll(() => sent).toContainEqual({ url: "/api/hub/questions/session_b2%3Areq1%3A0/answer", body: { choice: options[1] } });
+  });
+
+  test("a multi-select question with long descriptions has checkboxes and Send", async ({ page }) => {
+    const long = "Every many_to_one join path to a policied table applies its rule (row visible only if visible via all), and a NULL FK on a propagated join hides the row.";
+    const multi = { ...QUESTION, multiSelect: true, options: ["All paths", "Designated path only"], descriptions: [long, long] };
+    const { sent } = await mockApi(page, { transcripts: { session_b2: docsTranscript() }, questions: [multi] });
+    await page.goto("/#/sessions/session_b2");
+    const card = page.getByRole("region", { name: "Question waiting for you" });
+    await expect(card.getByText(long)).toHaveCount(2);
+    await card.getByText("Designated path only").click();
+    await card.getByRole("button", { name: "Send" }).click();
+    await expect.poll(() => sent).toContainEqual({ url: "/api/hub/questions/session_b2%3Areq1%3A0/answer", body: { text: "Designated path only" } });
+  });
+
   test("Add repository sends the attach request", async ({ page }) => {
     const { sent } = await mockApi(page, { transcripts: {} });
     await page.goto("/#/sessions/session_b3");

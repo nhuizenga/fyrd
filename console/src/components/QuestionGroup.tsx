@@ -34,6 +34,7 @@ function QuestionBlock({ q, onAnswered, onChanged }: QuestionProps) {
     }
   };
 
+  const hasDescriptions = !!q.descriptions?.some(Boolean);
   const stale = error !== null && /no longer waiting/i.test(error);
   const otherText = text.trim();
   // Files belong to the "Other" answer: they count only while Other is chosen.
@@ -59,12 +60,14 @@ function QuestionBlock({ q, onAnswered, onChanged }: QuestionProps) {
           <Checkbox label="Other" checked={other} onChange={(e) => setOther(e.target.checked)} />
         </fieldset>
       ) : (
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        // Options with descriptions are stacked, one per line, each description right under its button, so the buttons
+        // stay a recognisable list; with none they remain the compact wrapped row.
+        <div className="question-options" data-described={hasDescriptions || undefined}>
           {q.options.map((o, i) => {
             const description = q.descriptions?.[i];
             const button = <Button key={o} appearance="secondary" disabled={busy} onClick={() => send({ choice: o })}>{o}</Button>;
             return description ? (
-              <div key={o} style={{ display: "flex", flexDirection: "column", alignItems: "flex-start", gap: 4, maxWidth: 280 }}>
+              <div key={o} className="question-option">
                 {button}
                 <Text subdued size="small">{description}</Text>
               </div>
