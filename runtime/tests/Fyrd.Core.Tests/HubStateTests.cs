@@ -121,4 +121,26 @@ public sealed class HubStateTests
         var view = new HubSessionView("s1", "builder-1", "builder", "idle", null, null, null, null, ["fyrd-hub", tag]);
         Assert.Equal(expected, view.WorkersRunning);
     }
+
+    [Fact]
+    public void ParentOf_ParsesIdIgnoresNoneAndMalformed()
+    {
+        Assert.Equal("session_abc", HubSessionView.ParentOf(["fyrd-hub", "fyrd-parent-session_abc"]));
+        Assert.Null(HubSessionView.ParentOf(["fyrd-hub", "fyrd-parent-none"]));
+        Assert.Null(HubSessionView.ParentOf(["fyrd-parent-x y"]));
+        Assert.Null(HubSessionView.ParentOf(["fyrd-parent-session_"]));
+        Assert.Null(HubSessionView.ParentOf(["fyrd-parent-session_a-b"]));
+        Assert.Null(HubSessionView.ParentOf(["fyrd-hub"]));
+        Assert.Equal("session_b", HubSessionView.ParentOf(["fyrd-parent-bad", "fyrd-parent-session_b"]));
+    }
+
+    [Fact]
+    public void IsStanding_ByTagOrLegacyRole()
+    {
+        Assert.True(HubSessionView.IsStanding("tuner", ["fyrd-hub", "fyrd-role-tuner"]));
+        Assert.True(HubSessionView.IsStanding("monitor", ["fyrd-hub"]));
+        Assert.False(HubSessionView.IsStanding("monitor", ["fyrd-hub", "fyrd-parent-session_a"]));
+        Assert.True(HubSessionView.IsStanding("builder", ["fyrd-hub", "fyrd-parent-none"]));
+        Assert.False(HubSessionView.IsStanding("builder", ["fyrd-hub"]));
+    }
 }

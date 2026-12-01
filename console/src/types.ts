@@ -1,11 +1,8 @@
 export type MemoryScope = string;
 
 export interface FyrdConfig {
-  squadCap: number;
   sessionCap: number;
   environmentId: string | null;
-  leadModel: string;
-  peerModel: string;
   /** Daily spend limit per session, in USD (1–10,000). */
   sessionDailyLimitUsd: number;
   /** Daily spend limit for the whole fyrd, in USD (1–10,000). */
@@ -13,9 +10,6 @@ export interface FyrdConfig {
   /** IANA time zone that defines "today" for spend; null until the console reports one. */
   timeZone: string | null;
 }
-
-/** Mutating responses may carry a relay failure alongside the saved value. */
-export type WithRelay<T> = T & { relayError?: string };
 
 export interface HubSessionView {
   id: string;
@@ -37,6 +31,27 @@ export interface HubSessionView {
   /** The peasant has a background worker running (tag `fyrd-workers-running`): it can look idle yet still be working. */
   workersRunning?: boolean;
   cost?: HubCostView | null;
+  /** The controller that owns this session (its `fyrd-parent-<id>` tag). Null for a controller, a standing session and an orphan. */
+  parentId: string | null;
+  /** A Tuner or Monitor kept outside every swarm (`fyrd-parent-none`, or a tuner/monitor with no parent tag). */
+  standing: boolean;
+  /** A controller's launch summary (the first line of its instructions; "" for a tag-only controller); null for other sessions. */
+  summary?: string | null;
+}
+
+/**
+ * A controller launch no poll has listed yet: *starting…* while `sessionId` and `error` are null, or failed (`error`) until
+ * the owner dismisses it. It drops off once a poll lists its session. `done` once it finished: it can be dismissed then.
+ */
+export interface ControllerLaunch {
+  pendingId: string;
+  name: string;
+  summary: string;
+  model: string;
+  startedAt: string;
+  sessionId: string | null;
+  error: string | null;
+  done: boolean;
 }
 
 /** One of a session's pull requests with live GitHub status (`GET /api/hub/sessions/{id}/pull-requests`). */
@@ -95,6 +110,8 @@ export interface HubQuestion {
   sessionTitle: string;
   question: string;
   options: string[];
+  /** Each option's description, aligned with `options`; null where it has none. Absent from older servers. */
+  descriptions?: (string | null)[];
   multiSelect: boolean;
   askedAt: string;
   toolUseId: string;
@@ -102,9 +119,17 @@ export interface HubQuestion {
   input: unknown;
 }
 
-export interface ControllerInfo {
+/**
+ * A session that ended its turn waiting on the owner through a plain-text question (no AskUserQuestion). `headline` is the
+ * cloud's one-line summary of what it needs; `text` is the turn's last reply. One per turn: `id` is `{sessionId}:{turn}`.
+ */
+export interface HubNotification {
+  id: string;
   sessionId: string;
-  url: string;
+  sessionTitle: string;
+  headline: string;
+  text: string | null;
+  at: string;
 }
 
 /** Whether the server can talk to GitHub, and as whom. Never carries the token. */
@@ -130,10 +155,13 @@ export interface StackMergeView {
 export interface HubState {
   sessions: HubSessionView[];
   questions: HubQuestion[];
+  /** Absent from older servers. */
+  notifications?: HubNotification[];
   signedOut: boolean;
   lastError: string | null;
   lastPollAt: string | null;
-  controller: ControllerInfo | null;
+  /** Controller launches no poll has listed yet (absent from older servers). */
+  launches?: ControllerLaunch[];
   budget?: HubBudgetView | null;
   gitHub?: GitHubStatus;
   stackMerges?: StackMergeView[];
@@ -182,14 +210,54 @@ export interface TranscriptWorker {
   line?: string | null;
 }
 
+/** A persona as the repo defines it (`skills/<id>/SKILL.md`), with the owner's model choice in `model`. */
 export interface HubPersona {
   id: string;
   name: string;
   model: string;
+  /** The model the repo gives this persona; `model` differs when the owner chose another. */
+  defaultModel?: string | null;
   definition: string;
   locked: boolean;
+}
+
+/** Text a role's sessions load on demand with the Skill tool. `roles` are persona ids. */
+export interface SessionSkill {
+  name: string;
+  /** One line: what the skill holds and when to load it. */
+  description: string;
+  roles: string[];
+  body: string;
+  /** Set for a skill that came from a default; such a skill can be reset. */
   seedHash?: string | null;
   updateAvailable?: boolean;
+  /** Its description and body are its default's, the text the fyrd plugin ships: a session with the plugin loads it as `fyrd:<name>`. */
+  inPlugin?: boolean;
+}
+
+/**
+ * How sessions get their session skills: `inline` (the plugin setup script is not confirmed: the whole text is in their
+ * instructions) or `installed` (the environment installs the fyrd plugin: they load the defaults from it on demand, and
+ * get the whole text of skills edited or added in the console).
+ */
+export type SessionSkillMode = "inline" | "installed";
+
+export interface SessionSkillSetup {
+  mode: SessionSkillMode;
+  /** The owner confirmed the block is in the environment's setup script. */
+  confirmed: boolean;
+  environmentId: string | null;
+  skills: string[];
+  /** The skills sessions load from the plugin, by the name they load them by (`fyrd:<name>`). */
+  pluginSkills?: string[];
+  /** Skills edited or added in the console: sessions always get their whole text. */
+  inlineSkills?: string[];
+  /** Defaults the owner deleted; resetting one by name brings it back. */
+  missingDefaults?: string[];
+  /** The block to paste into the environment's setup script. It is the same for any skills. */
+  script: string;
+  /** The GitHub repository the block installs the plugin from, as owner/repo. */
+  repository: string;
 }
 
 export interface MemoryEntry {

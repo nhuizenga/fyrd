@@ -5,7 +5,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   runDir, readServerFile, writeServerFile, removeServerFile,
-  isServerAlive, findFreePort, needsConsoleBuild, tokenWarning, gitHubLine,
+  isServerAlive, findFreePort, needsConsoleBuild, tokenWarning, gitHubLine, statusLine, readHubState,
+  readSessionSkills, sessionSkillsLine, serverLaunch, toolMissing, findOnPath, pluginVersion, checkTool,
 } from "./lib.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -55,20 +56,36 @@ async function up() {
   }
   removeServerFile(dir);
 
-  if (needsConsoleBuild(repoRoot)) {
-    run("npm", ["ci"], path.join(repoRoot, "console"));
-    run("npm", ["run", "build"], path.join(repoRoot, "console"));
-  }
-  run("dotnet", ["build", "runtime/src/Fyrd.Server", "-c", "Release"], repoRoot);
-
   const port = await findFreePort();
+  const launch = serverLaunch(repoRoot, port);
+  if (launch.source) {
+    if (needsConsoleBuild(repoRoot)) {
+      run("npm", ["ci"], path.join(repoRoot, "console"));
+      run("npm", ["run", "build"], path.join(repoRoot, "console"));
+    }
+    run("dotnet", ["build", "runtime/src/Fyrd.Server", "-c", "Release"], repoRoot);
+  } else {
+    // The plugin zip has no runtime source: run the fyrd tool, but only once it has said it is Fyrd at this version.
+    const version = pluginVersion(repoRoot);
+    launch.cmd = findOnPath(launch.cmd);
+    if (!launch.cmd) {
+      console.error(toolMissing(version));
+      process.exit(1);
+    }
+    const check = checkTool(launch.cmd, version);
+    if (!check.ok) {
+      console.error(check.message);
+      process.exit(1);
+    }
+  }
+
   fs.mkdirSync(dir, { recursive: true });
   const logPath = path.join(dir, "server.log");
   const log = fs.openSync(logPath, "w");
-  const dll = path.join(repoRoot, "runtime/src/Fyrd.Server/bin/Release/net10.0/Fyrd.Server.dll");
-  // The content root must be the project dir so wwwroot (the built console) is found regardless of caller cwd.
-  const child = spawn("dotnet", [dll, "--urls", `http://127.0.0.1:${port}`, "--Fyrd:PersonasDir", path.join(repoRoot, "personas")], {
-    cwd: path.join(repoRoot, "runtime/src/Fyrd.Server"),
+  // From a clone the content root must be the project dir so wwwroot (the built console) is found regardless of caller
+  // cwd; the dotnet tool finds its console beside its own assembly.
+  const child = spawn(launch.cmd, launch.args, {
+    cwd: launch.cwd,
     detached: true, stdio: ["ignore", log, log], windowsHide: true,
   });
   child.unref();
@@ -109,14 +126,10 @@ async function status() {
     console.log("Fyrd is not running. Start it with /fyrd:up.");
     return;
   }
-  const get = async (p) => (await fetch(`${urlOf(info)}${p}`)).json();
-  const [specs, inbox] = await Promise.all([get("/api/specs"), get("/api/inbox")]);
-  console.log(`Fyrd running at ${urlOf(info)} · ${specs.length} specs · ${inbox.length} decisions waiting`);
-  try {
-    console.log(gitHubLine((await get("/api/hub/state")).gitHub));
-  } catch {
-    console.log("GitHub: unknown (could not read hub state)");
-  }
+  const [state, skills] = await Promise.all([readHubState(urlOf(info)), readSessionSkills(urlOf(info))]);
+  console.log(statusLine(urlOf(info), state));
+  console.log(state ? gitHubLine(state.gitHub) : "GitHub: unknown (could not read hub state)");
+  console.log(sessionSkillsLine(skills));
 }
 
 const cmds = { up, down, status };

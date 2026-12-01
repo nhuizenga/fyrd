@@ -1,7 +1,8 @@
 import type {
   SecretName,
   SecretsView,
-  AnswerBody, ControllerInfo, FyrdConfig, HubCostView, HubMemory, HubPersona, HubState, MemoryEntry, MemoryScope, PendingMemoryEntry, PullRequestStatus, WithRelay,
+  AnswerBody, FyrdConfig, HubCostView, HubMemory, HubPersona, HubState, MemoryEntry, MemoryScope, PendingMemoryEntry, PullRequestStatus,
+  SessionSkill, SessionSkillSetup,
 } from "./types";
 
 async function call<T>(method: string, path: string, body?: unknown): Promise<T> {
@@ -32,13 +33,14 @@ export const removeSecret = (name: SecretName) => call<SecretsView>("DELETE", `/
 export const getSessionOrder = () => call<{ sessions: string[]; groups: string[] }>("GET", "/api/session-order");
 export const saveSessionOrder = (o: { sessions: string[]; groups: string[] }) => call<{ sessions: string[]; groups: string[] }>("PUT", "/api/session-order", o);
 export const getHubState = () => call<HubState>("GET", "/api/hub/state");
-/** The live adopted Controller; rejects with status 404 when there is none. */
-export const openController = () => call<ControllerInfo>("POST", "/api/hub/controller");
-/** The owner creates the Controller on claude.ai; Fyrd adopts it by id (Fyrd-created sessions get no connectors). */
-export const adoptController = (sessionId: string) =>
-  call<ControllerInfo>("POST", "/api/hub/controller/adopt", { sessionId });
-/** Archives the current Controller; the owner then adopts a new one. */
-export const retireController = () => call<void>("POST", "/api/hub/controller/retire");
+/**
+ * Launches a controller in the background (`202`): it shows in the state's `launches` until a poll lists it. Rejects with
+ * status 409 and "N/cap sessions live" at the session cap, or 400 for a bad model or blank instructions.
+ */
+export const launchController = (model: string, instructions: string) =>
+  call<{ pendingId: string; name: string }>("POST", "/api/hub/controllers", { model, instructions });
+/** Forgets a failed launch (its error row). Rejects with 404 when it is unknown or still running. */
+export const dismissLaunch = (pendingId: string) => call<void>("POST", `/api/hub/controllers/launches/${enc(pendingId)}/dismiss`);
 /** `fileIds` are uploads from `uploadFile`; the text may be empty when files are attached. */
 export const sendMessage = (sessionId: string, text: string, fileIds?: string[]) =>
   call<void>("POST", `/api/hub/sessions/${enc(sessionId)}/message`, fileIds?.length ? { text, fileIds } : { text });
@@ -62,9 +64,9 @@ export const pause = (sessionId: string) => call<void>("POST", `/api/hub/session
 export const renameSession = (sessionId: string, title: string) =>
   call<void>("POST", `/api/hub/sessions/${enc(sessionId)}/rename`, { title });
 
-/** Archives a session (the trash button); it leaves the list on the next poll. */
 /** URL of a session's raw-event export (JSONL). A URL, not a `call`, because the browser handles the download. */
 export const exportUrl = (sessionId: string) => `/api/hub/sessions/${enc(sessionId)}/export`;
+/** Archives a session (the trash button); it leaves the list on the next poll. A controller takes its children with it. */
 export const archiveSession = (sessionId: string) => call<void>("POST", `/api/hub/sessions/${enc(sessionId)}/archive`);
 export const pullRequests = (sessionId: string) =>
   call<PullRequestStatus[]>("GET", `/api/hub/sessions/${enc(sessionId)}/pull-requests`);
@@ -82,13 +84,27 @@ export const resume = (sessionId: string) => call<void>("POST", `/api/hub/sessio
 export const addBudget = (sessionId: string, amountUsd: 25 | 100) =>
   call<HubCostView>("POST", `/api/hub/sessions/${enc(sessionId)}/budget`, { amountUsd });
 /** 202 with `{ waitingFor }` while sibling questions of the same request are unanswered; 204 (undefined) once sent. */
+export const dismissNotification = (id: string) => call<void>("POST", `/api/hub/notifications/${enc(id)}/dismiss`);
 export const answerQuestion = (id: string, body: AnswerBody) =>
   call<{ waitingFor: number } | undefined>("POST", `/api/hub/questions/${enc(id)}/answer`, body);
 
 export const getPersonas = () => call<HubPersona[]>("GET", "/api/hub/personas");
-export const savePersona = (p: HubPersona) => call<HubPersona>("PUT", `/api/hub/personas/${enc(p.id)}`, p);
+/** Only the model changes: a persona's name and text come from the fyrd repo. */
+export const setPersonaModel = (id: string, model: string) => call<HubPersona>("PUT", `/api/hub/personas/${enc(id)}`, { model });
+/** Back to the model the repo gives the persona. */
 export const resetPersona = (id: string) => call<HubPersona>("POST", `/api/hub/personas/${enc(id)}/reset`);
-export const deletePersona = (id: string) => call<void>("DELETE", `/api/hub/personas/${enc(id)}`);
+
+export const getSessionSkills = () => call<SessionSkill[]>("GET", "/api/hub/session-skills");
+export const saveSessionSkill = (s: SessionSkill) => call<SessionSkill>("PUT", `/api/hub/session-skills/${enc(s.name)}`, s);
+export const resetSessionSkill = (name: string) => call<SessionSkill>("POST", `/api/hub/session-skills/${enc(name)}/reset`);
+export const deleteSessionSkill = (name: string) => call<void>("DELETE", `/api/hub/session-skills/${enc(name)}`);
+/** The setup script that installs the fyrd plugin, and whether the owner confirmed pasting it. */
+export const getSessionSkillSetup = () => call<SessionSkillSetup>("GET", "/api/hub/session-skills/setup-script");
+/** Records that the script is pasted into the environment's setup script. */
+export const confirmSessionSkillSetup = () => call<SessionSkillSetup>("POST", "/api/hub/session-skills/setup-script/confirm");
+export const clearSessionSkillSetup = () => call<SessionSkillSetup>("DELETE", "/api/hub/session-skills/setup-script/confirm");
+/** The onboarding guide (docs/session-skills.md) as markdown. */
+export const getSessionSkillGuide = () => call<{ text: string }>("GET", "/api/hub/session-skills/guide");
 
 /** Shared-memory proposals from peasants, newest first, waiting for the owner. */
 export const getPendingMemory = () => call<PendingMemoryEntry[]>("GET", "/api/hub/memory/pending");
@@ -112,7 +128,7 @@ export const getConfig = async () => {
 };
 /** PUT /api/config replaces the whole config, so always send a complete object. */
 export const putConfig = async (config: FyrdConfig) => {
-  const saved = await call<WithRelay<FyrdConfig>>("PUT", "/api/config", config);
+  const saved = await call<FyrdConfig>("PUT", "/api/config", config);
   lastConfig = saved;
   return saved;
 };

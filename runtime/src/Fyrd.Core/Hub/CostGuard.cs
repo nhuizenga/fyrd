@@ -8,11 +8,12 @@ namespace Fyrd.Core.Hub;
 public sealed record CostPass(IReadOnlyDictionary<string, HubCostView> Views, HubBudgetView Budget);
 
 /// <summary>
-/// Applies the daily spend limits on each hub poll. A session at its limit is blocked, interrupted once and the
-/// Controller is told once; the fyrd at its limit blocks every session but the Controller (no interrupts) and the
-/// Controller is told once. The Controller itself is never blocked or interrupted.
+/// Applies the daily spend limits on each hub poll. A session at its limit is blocked, interrupted once and its own
+/// controller (its <c>fyrd-parent-</c> tag) is told once; the fyrd at its limit blocks every session but the controllers
+/// Fyrd launched (no interrupts) and each of those is told once. A launched controller is never blocked or interrupted; a
+/// session that only tagged itself a controller has a limit like any other.
 /// </summary>
-public sealed class CostGuard(CostLedger ledger, ConfigStore config, ICloudSessions cloud, IOwnerMessages owner, ControllerManager controller)
+public sealed class CostGuard(CostLedger ledger, ConfigStore config, ICloudSessions cloud, IOwnerMessages owner, ControllerRegistry registry)
 {
     public const decimal ExtendThreshold = 0.9m;
     public static readonly IReadOnlyList<decimal> ExtendAmounts = [25m, 100m];
@@ -21,7 +22,6 @@ public sealed class CostGuard(CostLedger ledger, ConfigStore config, ICloudSessi
     public CostPass Build(IReadOnlyCollection<string> liveIds)
     {
         var cfg = config.Load();
-        var controllerId = controller.CurrentId;
         var live = liveIds.ToHashSet(StringComparer.Ordinal);
         var costs = live.ToDictionary(id => id, ledger.TodayCost, StringComparer.Ordinal);
         var total = costs.Values.Sum(c => c.Cost) + ledger.ArchivedToday(live);
@@ -31,7 +31,7 @@ public sealed class CostGuard(CostLedger ledger, ConfigStore config, ICloudSessi
         foreach (var (id, c) in costs)
         {
             if (!c.HasData) continue;
-            var exempt = id == controllerId;
+            var exempt = registry.IsLaunched(id);
             var limit = cfg.SessionDailyLimitUsd + ledger.ExtraUsd(id);
             var ratio = (double)(c.Cost / limit);
             var blocked = exempt ? null
@@ -69,22 +69,22 @@ public sealed class CostGuard(CostLedger ledger, ConfigStore config, ICloudSessi
     /// views are published, so slow HTTP calls never delay them. The endpoints' 409 checks use the published views, so
     /// a session can still be messaged for up to one poll after it crosses its limit.
     /// </summary>
-    /// <param name="live">Every session the poll lists, with its title.</param>
-    /// <param name="controllerLive">Whether the Controller was read as live this pass, so a message can reach it.</param>
+    /// <param name="live">Every session the poll lists, with its title and parent controller (null for none).</param>
+    /// <param name="liveControllers">The controllers read as live this pass, so a message can reach them.</param>
     /// <returns>The first failure to report (retried next pass), or null.</returns>
     public async Task<string?> EnforceAsync(
-        IReadOnlyList<(string Id, string Title)> live, CostPass pass, bool controllerLive, CancellationToken ct)
+        IReadOnlyList<(string Id, string Title, string? ParentId)> live, CostPass pass, IReadOnlySet<string> liveControllers,
+        CancellationToken ct)
     {
         var views = pass.Views;
         var budget = pass.Budget;
-        foreach (var (id, title) in live)
+        foreach (var (id, title, _) in live)
             if (views.TryGetValue(id, out var v)) ledger.Record(id, title, v.CostToday);
 
         var cfg = config.Load();
-        var controllerId = controller.CurrentId;
         string? error = null;
 
-        foreach (var (id, title) in live)
+        foreach (var (id, title, parent) in live)
         {
             if (!views.TryGetValue(id, out var v) || v.Exempt || v.Blocked != "session") continue;
             try
@@ -97,9 +97,10 @@ public sealed class CostGuard(CostLedger ledger, ConfigStore config, ICloudSessi
                     ledger.SetInterrupted(id, v.LimitUsd);
                 }
                 if (ledger.NotifiedAtLimit(id) == v.LimitUsd) continue;
-                if (controllerId is null) { ledger.SetNotified(id, v.LimitUsd); continue; } // nobody to tell
-                if (!controllerLive) continue; // a Controller exists but could not be read: tell it next pass
-                await owner.SendAsync(controllerId,
+                // No controller Fyrd knows owns it (an orphan, a standing session, an unknown parent): nobody to tell.
+                if (parent is null || !registry.Contains(parent)) { ledger.SetNotified(id, v.LimitUsd); continue; }
+                if (!liveControllers.Contains(parent)) continue; // its controller could not be read: tell it next pass
+                await owner.SendAsync(parent,
                     $"Fyrd budget: session {title} ({id}) reached its {Usd(v.LimitUsd)} USD daily limit ({Usd(v.CostToday)} USD spent) " +
                     "and was interrupted. Don't send it work today unless the owner raises its limit.", ct);
                 ledger.SetNotified(id, v.LimitUsd);
@@ -110,20 +111,28 @@ public sealed class CostGuard(CostLedger ledger, ConfigStore config, ICloudSessi
             }
         }
 
-        if (budget.FyrdBlocked && controllerLive && controllerId is not null && ledger.FyrdNotifiedAtLimit != cfg.FyrdDailyLimitUsd)
+        // Only the controllers Fyrd launched are exempt from the fyrd block, so only they are told "except you". Marked
+        // once every one of them got it; a failed send retries them all next pass (a duplicate notice is harmless).
+        var told = liveControllers.Where(registry.IsLaunched).Order(StringComparer.Ordinal).ToList();
+        if (budget.FyrdBlocked && told.Count > 0 && ledger.FyrdNotifiedAtLimit != cfg.FyrdDailyLimitUsd)
         {
-            try
+            var all = true;
+            foreach (var controllerId in told)
             {
-                await owner.SendAsync(controllerId,
-                    $"Fyrd budget: the fyrd reached its {Usd(cfg.FyrdDailyLimitUsd)} USD daily limit ({Usd(budget.FyrdCostToday)} USD spent). " +
-                    "Console sending is paused for every session except you until midnight. Running work was not interrupted. " +
-                    "Don't start new peer work today unless the owner raises the limit.", ct);
-                ledger.SetFyrdNotified(cfg.FyrdDailyLimitUsd);
+                try
+                {
+                    await owner.SendAsync(controllerId,
+                        $"Fyrd budget: the fyrd reached its {Usd(cfg.FyrdDailyLimitUsd)} USD daily limit ({Usd(budget.FyrdCostToday)} USD spent). " +
+                        "Console sending is paused for every session except the controllers until midnight. Running work was not interrupted. " +
+                        "Don't start new peer work today unless the owner raises the limit.", ct);
+                }
+                catch (Exception e) when (IsRetryable(e, ct))
+                {
+                    all = false;
+                    error ??= $"budget fyrd: {e.Message}";
+                }
             }
-            catch (Exception e) when (IsRetryable(e, ct))
-            {
-                error ??= $"budget fyrd: {e.Message}";
-            }
+            if (all) ledger.SetFyrdNotified(cfg.FyrdDailyLimitUsd);
         }
 
         ledger.Flush();

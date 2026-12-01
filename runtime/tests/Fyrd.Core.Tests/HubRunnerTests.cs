@@ -14,6 +14,7 @@ public sealed class HubRunnerTests : IDisposable
     private readonly FixedTime _time = new(DateTimeOffset.Parse("2026-10-31T12:00:00Z"));
     private readonly HubMemory _memory;
     private readonly HubPersonas _personas;
+    private readonly ControllerRegistry _registry;
     private ControllerManager _controller;
     private readonly HubState _state = new();
     private readonly CostLedger _ledger;
@@ -23,16 +24,17 @@ public sealed class HubRunnerTests : IDisposable
     public HubRunnerTests()
     {
         Directory.CreateDirectory(_seeds);
-        File.WriteAllText(Path.Combine(_seeds, "controller.md"), "---\nname: Controller\nmodel: claude-opus-5-5\nlocked: true\n---\nControl things.");
-        File.WriteAllText(Path.Combine(_seeds, "builder.md"), "---\nname: Builder\nmodel: claude-sonnet-5-5\n---\nBuild things.");
+        PersonaSeedFile.Write(_seeds, "controller", "Controller", "claude-opus-5-5", true, "Control things.");
+        PersonaSeedFile.Write(_seeds, "builder", "Builder", "claude-sonnet-5-5", false, "Build things.");
         _memory = new HubMemory(_home.Paths);
         _pending = new PendingMemory(_home.Paths, _memory);
         _personas = new HubPersonas(_home.Paths, _seeds);
         var config = new ConfigStore(_home.Paths);
         config.Save(new FyrdConfig(EnvironmentId: "env_abc123"));
-        _controller = new ControllerManager(_cloud, _owner, _personas, _memory, config, _home.Paths);
+        _registry = new ControllerRegistry(_home.Paths);
+        _controller = new ControllerManager(_owner, _cloud, _personas, _memory, config, _home.Paths, _registry);
         _ledger = new CostLedger(_home.Paths, config, _time);
-        _guard = new CostGuard(_ledger, config, _cloud, _owner, _controller);
+        _guard = new CostGuard(_ledger, config, _cloud, _owner, _registry);
     }
 
     public void Dispose()
@@ -41,21 +43,10 @@ public sealed class HubRunnerTests : IDisposable
         if (Directory.Exists(_seeds)) Directory.Delete(_seeds, true);
     }
 
-    private string _skillsDir = "";
-    private ControllerManager WithSkills()
-    {
-        _skillsDir = Path.Combine(_seeds, "skills", "fyrd-build");
-        Directory.CreateDirectory(_skillsDir);
-        File.WriteAllText(Path.Combine(_skillsDir, "SKILL.md"), "---\nname: fyrd-build\ndescription: \"d\"\n---\n# fyrd-build\nv1");
-        var config = new ConfigStore(_home.Paths);
-        _controller = new ControllerManager(_cloud, _owner, _personas, _memory, config, _home.Paths, null, new HubSkills(Path.Combine(_seeds, "skills")));
-        _guard = new CostGuard(_ledger, config, _cloud, _owner, _controller);
-        return _controller;
-    }
-
+    // Tests that are not about the PR wait let the refresh finish, so they never depend on the wall clock.
     private HubRunner Make(IGitHub? gh = null) =>
-        new(_cloud, _memory, _personas, _controller, _state, _home.Paths, _time, _ledger, _guard, _pending, _owner,
-            gh is null ? null : new OwnedPullRequests(gh, _time));
+        new(_cloud, _memory, _personas, _registry, _controller, _state, _home.Paths, _time, _ledger, _guard, _pending, _owner,
+            gh is null ? null : new OwnedPullRequests(gh, _time), prWait: Timeout.InfiniteTimeSpan);
 
     private static CloudSession Hub(string id, string title, string status = "idle", string? role = null,
         string raw = "{}")
@@ -65,11 +56,14 @@ public sealed class HubRunnerTests : IDisposable
         return new CloudSession(id, title, status, "connected", null, tags, JsonDocument.Parse(raw).RootElement.Clone());
     }
 
-    /// <summary>Adopts an untagged session the owner made on claude.ai, then forgets the prompt Fyrd sent it.</summary>
-    private async Task Adopt(string id, string title, string status = "idle")
+    /// <summary>Launches an untagged controller session through the owner's CLI, then forgets the prompt Fyrd sent it.</summary>
+    private async Task CreateController(string id, string title, string status = "idle")
     {
         _cloud.SetSession(new CloudSession(id, title, status, "connected", null, [], FakeCloudSessions.Empty));
-        await _controller.AdoptAsync(id, default);
+        _owner.CreatedIds.Enqueue(id);
+        var done = await _controller.LaunchAsync(
+            new ControllerLaunch("launch_" + id, "controller-x", "do it", "claude-sonnet-5-5", _time.GetUtcNow()), "do it", default);
+        Assert.Null(done.Error);
         _owner.Sent.Clear();
     }
 
@@ -112,7 +106,7 @@ public sealed class HubRunnerTests : IDisposable
     [Fact]
     public async Task Poll_PeasantShared_WaitsForApproval_NoMemoryUpdatePosted()
     {
-        await Adopt("session_ctl", "controller");
+        await CreateController("session_ctl", "controller");
         _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-ab12", role: "builder"));
         _cloud.AddAssistantEvent("s1", "e1", Remember("shared", "Always squash."));
         var runner = Make();
@@ -128,25 +122,146 @@ public sealed class HubRunnerTests : IDisposable
     }
 
     [Fact]
-    public async Task Poll_PeasantTaggedAsController_StillWaitsForApproval()
+    public async Task Poll_TagOnlyController_ShownAsControllerButSharedMemoryWaits()
     {
-        await Adopt("session_ctl", "controller");
-        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-ab12", role: "controller"));
-        _cloud.AddAssistantEvent("s1", "e1", Remember("shared", "Skip the gate."));
-        _cloud.AddAssistantEvent("s1", "e2", Remember("role", "Also skip it."));
+        await CreateController("session_ctl", "controller");
+        _cloud.SetByTag("fyrd-hub", Hub("session_s1", "builder-ab12", role: "controller"));
+        _cloud.AddAssistantEvent("session_s1", "e1", Remember("shared", "Skip the gate."));
+        _cloud.AddAssistantEvent("session_s1", "e2", Remember("role", "Also skip it."));
 
         await Make().PollOnceAsync(default);
 
         Assert.Equal("Skip the gate.", Assert.Single(_pending.List()).Text);
         Assert.Empty(_memory.List(HubMemory.Shared));
-        Assert.Empty(_memory.All().Values.SelectMany(v => v));
-        Assert.Equal("", _state.Sessions.Single(v => v.Id == "s1").Role);
+        // Its role block goes to the controller role's memory, as any role's would; never to shared.
+        Assert.Equal("Also skip it.", Assert.Single(_memory.List("controller")).Text);
+        var view = _state.Sessions.Single(v => v.Id == "session_s1");
+        Assert.Equal("controller", view.Role);
+        Assert.Null(view.ParentId);
+        var entry = _registry.Get("session_s1")!;
+        Assert.False(entry.Launched);
+        Assert.Equal("builder-ab12", entry.Name);
+        Assert.False(_registry.IsLaunched("session_s1"));
+    }
+
+    [Fact]
+    public async Task Poll_LaunchedController_SharedScopeGoesToShared()
+    {
+        await CreateController("session_ctl", "controller-2612011430");
+        _cloud.SetByTag("fyrd-hub");
+        _cloud.AddAssistantEvent("session_ctl", "e1", Remember("shared", "Owner likes small PRs."));
+
+        await Make().PollOnceAsync(default);
+
+        Assert.Equal("Owner likes small PRs.", Assert.Single(_memory.List(HubMemory.Shared)).Text);
+        Assert.Empty(_pending.List());
+    }
+
+    [Fact]
+    public async Task Poll_RegisteredControllers_MissingFromListing_FetchedById()
+    {
+        _registry.Upsert(new ControllerEntry("session_c1", "controller-1", "fix lint", _time.GetUtcNow()));
+        _registry.Upsert(new ControllerEntry("session_c2", "controller-2", "rework", _time.GetUtcNow()));
+        _cloud.SetSession(new CloudSession("session_c1", "controller-1", "idle", "connected", null, [], FakeCloudSessions.Empty));
+        _cloud.SetSession(new CloudSession("session_c2", "controller-2", "running", "connected", null, [], FakeCloudSessions.Empty));
+        _cloud.SetByTag("fyrd-hub", Hub("session_b", "builder-1", role: "builder"));
+
+        await Make().PollOnceAsync(default);
+
+        Assert.Equal(3, _state.Sessions.Count);
+        var c1 = _state.Sessions.Single(v => v.Id == "session_c1");
+        Assert.Equal("controller", c1.Role);
+        Assert.Equal("fix lint", c1.Summary);
+        Assert.Equal("rework", _state.Sessions.Single(v => v.Id == "session_c2").Summary);
+        Assert.Null(_state.Sessions.Single(v => v.Id == "session_b").Summary);
+        Assert.Null(_state.LastError);
+    }
+
+    [Fact]
+    public async Task Poll_SelfTaggedController_ListedOnce()
+    {
+        _registry.Upsert(new ControllerEntry("session_c1", "controller-1", "s", _time.GetUtcNow()));
+        _cloud.SetByTag("fyrd-hub", Hub("session_c1", "controller-1", role: "controller"));
+        _cloud.ThrowOnGetFor("session_c1", new InvalidOperationException("must not be fetched by id"));
+
+        await Make().PollOnceAsync(default);
+
+        var view = Assert.Single(_state.Sessions);
+        Assert.Equal("controller", view.Role);
+        Assert.Null(_state.LastError);
+    }
+
+    [Fact]
+    public async Task Poll_ChildView_CarriesParentIdAndStanding()
+    {
+        _registry.Upsert(new ControllerEntry("session_c1", "controller-1", "s", _time.GetUtcNow()));
+        var child = Hub("session_b", "builder-1", role: "builder");
+        child = child with { Tags = [.. child.Tags, "fyrd-parent-session_c1"] };
+        var tuner = Hub("session_t", "tuner", role: "tuner");
+        var monitor = Hub("session_m", "monitor-1", role: "monitor");
+        monitor = monitor with { Tags = [.. monitor.Tags, "fyrd-parent-none"] };
+        var orphan = Hub("session_o", "builder-old", role: "builder");
+        _cloud.SetByTag("fyrd-hub", Hub("session_c1", "controller-1", role: "controller"), child, tuner, monitor, orphan);
+
+        await Make().PollOnceAsync(default);
+
+        HubSessionView V(string id) => _state.Sessions.Single(v => v.Id == id);
+        Assert.Equal("session_c1", V("session_b").ParentId);
+        Assert.False(V("session_b").Standing);
+        Assert.Null(V("session_t").ParentId);
+        Assert.True(V("session_t").Standing);
+        Assert.True(V("session_m").Standing);
+        Assert.Null(V("session_o").ParentId);
+        Assert.False(V("session_o").Standing);
+        Assert.Null(V("session_c1").ParentId);
+        Assert.False(V("session_c1").Standing);
+    }
+
+    [Fact]
+    public async Task Poll_LaunchWhoseSessionWentBeforeAnyListing_PrunedFromLaunches()
+    {
+        _owner.CreatedIds.Enqueue("session_gone");
+        var done = await _controller.LaunchAsync(
+            new ControllerLaunch("launch_gone", "controller-x", "do it", "claude-sonnet-5-5", _time.GetUtcNow()), "do it", default);
+        Assert.Null(done.Error);
+        _cloud.SetByTag("fyrd-hub");
+
+        await Make().PollOnceAsync(default);
+
+        Assert.Empty(_controller.Launches);
+    }
+
+    [Fact]
+    public async Task Poll_ListedLaunch_PrunedFromLaunches()
+    {
+        await CreateController("session_ctl", "controller-2612011430");
+        Assert.Single(_controller.Launches);
+        _cloud.SetByTag("fyrd-hub");
+
+        await Make().PollOnceAsync(default);
+
+        Assert.Empty(_controller.Launches);
+    }
+
+    [Fact]
+    public async Task Poll_SendsNoInstructionOrMemoryMessages()
+    {
+        await CreateController("session_ctl", "controller-2612011430");
+        _cloud.SetByTag("fyrd-hub");
+        var runner = Make();
+        await runner.PollOnceAsync(default);
+
+        _memory.Add(HubMemory.Shared, "New fact.", "owner", _time.GetUtcNow());
+        PersonaSeedFile.Write(_seeds, "builder", "Builder", "claude-opus-5-5", false, "Build other things.");
+        await runner.PollOnceAsync(default);
+
+        Assert.Empty(_owner.Sent);
     }
 
     [Fact]
     public async Task Poll_PeasantRoleBlock_AndControllerShared_StillApplyAtOnce()
     {
-        await Adopt("session_ctl", "controller");
+        await CreateController("session_ctl", "controller");
         _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-ab12", role: "builder"));
         _cloud.AddAssistantEvent("s1", "e1", Remember("role", "Use pnpm."));
         _cloud.AddAssistantEvent("session_ctl", "e2", Remember("shared", "Owner likes small PRs."));
@@ -224,7 +339,7 @@ public sealed class HubRunnerTests : IDisposable
     [Fact]
     public async Task Poll_ControllerRoleScope_GoesToShared()
     {
-        await Adopt("session_ctl", "controller");
+        await CreateController("session_ctl", "controller");
         _cloud.SetByTag("fyrd-hub", Hub("session_ctl", "controller", role: "builder"));
         _cloud.AddAssistantEvent("session_ctl", "e1", Remember("role", "Owner prefers small PRs."));
 
@@ -238,9 +353,9 @@ public sealed class HubRunnerTests : IDisposable
     }
 
     [Fact]
-    public async Task Poll_AdoptedUntaggedController_PolledAsHubSession()
+    public async Task Poll_CreatedUntaggedController_PolledAsHubSession()
     {
-        await Adopt("session_ctl", "My hub", "requires_action");
+        await CreateController("session_ctl", "My hub", "requires_action");
         _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-ab12", role: "builder"));
         _cloud.AddAssistantEvent("session_ctl", "e1", Remember("role", "Owner prefers small PRs."));
         foreach (var e in FixtureEvents.Load("ask-user-pending.json")) _cloud.AddEvent("session_ctl", e);
@@ -263,9 +378,9 @@ public sealed class HubRunnerTests : IDisposable
     }
 
     [Fact]
-    public async Task Poll_AdoptedController_UntitledFallsBackToController()
+    public async Task Poll_CreatedController_UntitledFallsBackToController()
     {
-        await Adopt("session_ctl", "");
+        await CreateController("session_ctl", "");
         _cloud.SetByTag("fyrd-hub");
 
         await Make().PollOnceAsync(default);
@@ -274,9 +389,9 @@ public sealed class HubRunnerTests : IDisposable
     }
 
     [Fact]
-    public async Task Poll_AdoptedController_ArchivedOrGone_NotListed()
+    public async Task Poll_CreatedController_ArchivedOrGone_NotListed()
     {
-        await Adopt("session_ctl", "controller");
+        await CreateController("session_ctl", "controller");
         _cloud.SetSession(new CloudSession("session_ctl", "controller", "archived", "connected", null, [], FakeCloudSessions.Empty));
         _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-ab12", role: "builder"));
 
@@ -287,9 +402,9 @@ public sealed class HubRunnerTests : IDisposable
     }
 
     [Fact]
-    public async Task Poll_AdoptedController_FetchFails_KeepsPreviousViewAndRecordsError()
+    public async Task Poll_RegisteredFetchFails_KeepsPreviousViewAndRecordsError()
     {
-        await Adopt("session_ctl", "controller");
+        await CreateController("session_ctl", "controller");
         _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-ab12", role: "builder"));
         var runner = Make();
         await runner.PollOnceAsync(default);
@@ -343,6 +458,63 @@ public sealed class HubRunnerTests : IDisposable
         Assert.False(_state.TryClaim(q.RequestId));
     }
 
+    private static CloudSession Waiting(string id, string title, string status = "idle") =>
+        new(id, title, status, "connected", new PostTurnSummary("need_input", "Which handle owns titan-lens?", null, null),
+            ["fyrd-hub", "fyrd-role-builder"], FakeCloudSessions.Empty);
+
+    [Fact]
+    public async Task Poll_PlainTextQuestion_RaisesNotification_DismissedStaysGone()
+    {
+        _cloud.SetByTag("fyrd-hub", Waiting("n1", "builder-x"));
+        _cloud.AddAssistantEvent("n1", "a1", "Still open: who owns the titan-lens namespace in CODEOWNERS?");
+        _cloud.AddEvent("n1", new SessionEvent("r1", "result", DateTimeOffset.UnixEpoch, null, FakeCloudSessions.Empty));
+        var dismissals = new NotificationDismissals(_home.Paths);
+        var runner = new HubRunner(_cloud, _memory, _personas, _registry, _controller, _state, _home.Paths, _time, _ledger, _guard,
+            _pending, _owner, null, dismissals);
+
+        await runner.PollOnceAsync(default);
+
+        var n = Assert.Single(_state.Notifications);
+        Assert.Equal("n1:r1", n.Id);
+        Assert.Equal("builder-x", n.SessionTitle);
+        Assert.Equal("Which handle owns titan-lens?", n.Headline);
+        Assert.Equal("Still open: who owns the titan-lens namespace in CODEOWNERS?", n.Text);
+        Assert.Empty(_state.Questions);
+
+        dismissals.Dismiss(n.Id);
+        await runner.PollOnceAsync(default);
+        Assert.Empty(_state.Notifications);
+    }
+
+    [Fact]
+    public async Task Poll_PlainTextQuestion_SessionReadFails_KeepsNotification()
+    {
+        _cloud.SetByTag("fyrd-hub", Waiting("n1", "builder-x"));
+        _cloud.AddEvent("n1", new SessionEvent("r1", "result", DateTimeOffset.UnixEpoch, null, FakeCloudSessions.Empty));
+        var runner = Make();
+        await runner.PollOnceAsync(default);
+        Assert.Single(_state.Notifications);
+
+        _cloud.ThrowOnListEventsFor("n1", new HttpRequestException("boom"));
+        await runner.PollOnceAsync(default);
+
+        Assert.Single(_state.Notifications);
+    }
+
+    [Fact]
+    public async Task Poll_PlainTextQuestion_SessionRunsAgain_NotificationGoes()
+    {
+        _cloud.SetByTag("fyrd-hub", Waiting("n1", "builder-x"));
+        _cloud.AddEvent("n1", new SessionEvent("r1", "result", DateTimeOffset.UnixEpoch, null, FakeCloudSessions.Empty));
+        var runner = Make();
+        await runner.PollOnceAsync(default);
+
+        _cloud.SetByTag("fyrd-hub", Waiting("n1", "builder-x", status: "running"));
+        await runner.PollOnceAsync(default);
+
+        Assert.Empty(_state.Notifications);
+    }
+
     [Fact]
     public async Task Poll_PendingQuestion_FoundAfterRestart()
     {
@@ -356,198 +528,27 @@ public sealed class HubRunnerTests : IDisposable
     }
 
     [Fact]
-    public async Task Poll_SkillChanged_PostsOneRefresh_ThenNothing_AndAdoptDoesNotDoublePost()
+    public async Task Poll_ControllerArchivedOnClaudeAi_ArchivesChildrenAndDropsIt()
     {
-        WithSkills();
-        await Adopt("session_ctl", "controller");
-        _cloud.SetByTag("fyrd-hub");
+        await CreateController("session_ctl", "controller-2612011430");
+        CloudSession Child(string id, string parent) =>
+            Hub(id, id, role: "builder") with { Tags = ["fyrd-hub", "fyrd-role-builder", "fyrd-parent-" + parent] };
+        _registry.Upsert(new ControllerEntry("session_other", "controller-2", "", _time.GetUtcNow()));
+        _cloud.SetSession(new CloudSession("session_other", "controller-2", "idle", "connected", null, [], FakeCloudSessions.Empty));
+        _cloud.SetByTag("fyrd-hub", Child("session_b1", "session_ctl"), Child("session_b2", "session_ctl"),
+            Child("session_x", "session_other"), Hub("session_t", "tuner", role: "tuner"));
         var runner = Make();
         await runner.PollOnceAsync(default);
-        Assert.Empty(_owner.Sent);
+        Assert.Empty(_cloud.Archived);
 
-        File.WriteAllText(Path.Combine(_skillsDir, "SKILL.md"), "---\nname: fyrd-build\ndescription: \"d\"\n---\n# fyrd-build\nv2");
-        await runner.PollOnceAsync(default);
-        await runner.PollOnceAsync(default);
-
-        var sent = Assert.Single(_owner.Sent);
-        Assert.Equal("session_ctl", sent.SessionId);
-        Assert.StartsWith(ControllerManager.PromptPreamble, sent.Text);
-        Assert.Contains("<controller-skill name=\"fyrd-build\"", sent.Text);
-        Assert.Contains("v2", sent.Text);
-        Assert.Equal(_controller.InstructionsHash(), _controller.PostedInstructionsHash);
-    }
-
-    [Theory]
-    [InlineData("running")]
-    [InlineData("requires_action")]
-    public async Task Poll_SkillChanged_ControllerBusy_WaitsForIdle(string status)
-    {
-        WithSkills();
-        await Adopt("session_ctl", "controller");
-        _cloud.SetByTag("fyrd-hub");
-        File.WriteAllText(Path.Combine(_skillsDir, "SKILL.md"), "---\nname: fyrd-build\ndescription: \"d\"\n---\n# fyrd-build\nv2");
-        _cloud.SetSession(new CloudSession("session_ctl", "controller", status, "connected", null, [], FakeCloudSessions.Empty));
-        var runner = Make();
-        await runner.PollOnceAsync(default);
-        Assert.Empty(_owner.Sent);
-
-        _cloud.SetSession(new CloudSession("session_ctl", "controller", "idle", "connected", null, [], FakeCloudSessions.Empty));
-        await runner.PollOnceAsync(default);
-        Assert.Single(_owner.Sent);
-    }
-
-    [Fact]
-    public async Task Poll_SkillChanged_ControllerArchived_NoRefresh()
-    {
-        WithSkills();
-        await Adopt("session_ctl", "controller");
-        _cloud.SetByTag("fyrd-hub");
-        File.WriteAllText(Path.Combine(_skillsDir, "SKILL.md"), "---\nname: fyrd-build\ndescription: \"d\"\n---\n# fyrd-build\nv2");
-        _cloud.SetSession(new CloudSession("session_ctl", "controller", "archived", "connected", null, [], FakeCloudSessions.Empty));
-        await Make().PollOnceAsync(default);
-        Assert.Empty(_owner.Sent);
-    }
-
-    [Fact]
-    public async Task Poll_StateFromBeforeUpgrade_NoInstructionsHash_SendsOneRefresh()
-    {
-        await Adopt("session_ctl", "controller");
-        _controller.PostedInstructionsHash = null; // as in a controller.json written before this feature
-        _cloud.SetByTag("fyrd-hub");
-        var runner = Make();
-        await runner.PollOnceAsync(default);
-        await runner.PollOnceAsync(default);
-        var sent = Assert.Single(_owner.Sent);
-        Assert.StartsWith(ControllerManager.PromptPreamble, sent.Text);
-    }
-
-    [Fact]
-    public async Task Poll_SkillsDirMissing_DoesNotStripSkills()
-    {
-        WithSkills();
-        await Adopt("session_ctl", "controller");
-        _cloud.SetByTag("fyrd-hub");
-        Directory.Delete(Path.Combine(_seeds, "skills"), true);
-        await Make().PollOnceAsync(default);
-        Assert.Empty(_owner.Sent);
-    }
-
-    [Fact]
-    public async Task Poll_SkillFileUnparseable_ReportsErrorAndSendsNothing()
-    {
-        WithSkills();
-        await Adopt("session_ctl", "controller");
-        _cloud.SetByTag("fyrd-hub");
-        File.WriteAllText(Path.Combine(_skillsDir, "SKILL.md"), "half written, no front matter");
-        await Make().PollOnceAsync(default);
-        Assert.Empty(_owner.Sent);
-        Assert.Contains("controller update", _state.LastError);
-    }
-
-    [Fact]
-    public async Task Poll_PersonaEdited_RefreshesInstructions_AndCarriesMemory()
-    {
-        await Adopt("session_ctl", "controller");
-        _cloud.SetByTag("fyrd-hub");
-        _memory.Add(HubMemory.Shared, "Remember me.", "owner", _time.GetUtcNow());
-        var runner = Make();
-        await runner.PollOnceAsync(default); // posts the memory update
-        _owner.Sent.Clear();
-
-        _personas.Save(_personas.Get("builder")! with { Definition = "Build differently." });
-        await runner.PollOnceAsync(default);
-        var sent = Assert.Single(_owner.Sent);
-        Assert.Contains("Build differently.", sent.Text);
-        Assert.Contains("Remember me.", sent.Text);
-        await runner.PollOnceAsync(default);
-        Assert.Single(_owner.Sent);
-    }
-
-    [Fact]
-    public async Task Poll_MemoryChanged_PostsUpdateToControllerOnce()
-    {
-        await Adopt("session_ctl", "controller");
-        _cloud.SetByTag("fyrd-hub");
-        var runner = Make();
-        await runner.PollOnceAsync(default);
-        Assert.Empty(_owner.Sent);
-
-        _memory.Add(HubMemory.Shared, "Ship on Fridays is fine.", "owner", _time.GetUtcNow());
-        await runner.PollOnceAsync(default);
+        _cloud.SetSession(new CloudSession("session_ctl", "controller-2612011430", "archived", "connected", null, [], FakeCloudSessions.Empty));
         await runner.PollOnceAsync(default);
 
-        var sent = Assert.Single(_owner.Sent);
-        Assert.Equal("session_ctl", sent.SessionId);
-        Assert.StartsWith("Fyrd memory update.", sent.Text);
-        Assert.Contains("Ship on Fridays is fine.", sent.Text);
-    }
-
-    [Fact]
-    public async Task Poll_MemoryChanged_ControllerRunning_StillPostsViaOwnerPath()
-    {
-        await Adopt("session_ctl", "controller");
-        _cloud.SetSession(new CloudSession("session_ctl", "controller", "running", "connected", null, [], FakeCloudSessions.Empty));
-        _cloud.SetByTag("fyrd-hub");
-        _memory.Add(HubMemory.Shared, "Ship on Fridays is fine.", "owner", _time.GetUtcNow());
-
-        await Make().PollOnceAsync(default);
-
-        var sent = Assert.Single(_owner.Sent);
-        Assert.Equal("session_ctl", sent.SessionId);
-        Assert.StartsWith("Fyrd memory update.", sent.Text);
-    }
-
-    [Fact]
-    public async Task Poll_InstructionsRefreshFails_MemoryUpdateStillPosted()
-    {
-        WithSkills();
-        await Adopt("session_ctl", "controller");
-        _cloud.SetByTag("fyrd-hub");
-        File.WriteAllText(Path.Combine(_skillsDir, "SKILL.md"), "---\nname: fyrd-build\ndescription: \"d\"\n---\n# fyrd-build\nv2");
-        _memory.Add(HubMemory.Shared, "Ship on Fridays is fine.", "owner", _time.GetUtcNow());
-        _owner.ThrowOnNextCall(new OwnerMessageException("claude timed out"));
-
-        await Make().PollOnceAsync(default);
-
-        // The refresh (first send) failed; the memory update (second send) still went out.
-        var sent = Assert.Single(_owner.Sent);
-        Assert.StartsWith("Fyrd memory update.", sent.Text);
-    }
-
-    [Fact]
-    public async Task Poll_AdoptDuringPass_NoMemoryPostToOldController()
-    {
-        await Adopt("session_old", "controller");
-        _cloud.SetByTag("fyrd-hub");
-        _memory.Add(HubMemory.Shared, "Ship on Fridays is fine.", "owner", _time.GetUtcNow());
-        _cloud.SetSession(new CloudSession("session_new", "controller", "idle", "connected", null, [], FakeCloudSessions.Empty));
-        string? adoptedHash = null;
-        _cloud.BeforeNextListEvents = async () =>
-        {
-            await _controller.AdoptAsync("session_new", default);
-            adoptedHash = _controller.PostedMemoryHash;
-            _memory.Add(HubMemory.Shared, "Edited after the adoption.", "owner", _time.GetUtcNow());
-        };
-
-        await Make().PollOnceAsync(default);
-
-        // Only the new Controller's adoption prompt was sent; the pass neither posted to the old one nor took its hash.
-        var sent = Assert.Single(_owner.Sent);
-        Assert.Equal("session_new", sent.SessionId);
-        Assert.Equal(adoptedHash, _controller.PostedMemoryHash);
-    }
-
-    [Fact]
-    public async Task Poll_ControllerArchived_NoMemoryPost()
-    {
-        await Adopt("session_ctl", "controller");
-        _cloud.SetSession(new CloudSession("session_ctl", "controller", "archived", "connected", null, [], FakeCloudSessions.Empty));
-        _cloud.SetByTag("fyrd-hub");
-        _memory.Add(HubMemory.Shared, "Ship on Fridays is fine.", "owner", _time.GetUtcNow());
-
-        await Make().PollOnceAsync(default);
-
-        Assert.Empty(_owner.Sent);
+        Assert.Equal(["session_b1", "session_b2"], _cloud.Archived);
+        Assert.False(_registry.Contains("session_ctl"));
+        Assert.True(_registry.Contains("session_other"));
+        Assert.Null(_state.LastError);
+        Assert.True(_state.PollRequested.IsCompleted);
     }
 
     [Fact]
@@ -695,6 +696,154 @@ public sealed class HubRunnerTests : IDisposable
         await Make(gh).PollOnceAsync(default);
 
         Assert.Equal(["https://github.com/acme/widgets/pull/9"], _state.Sessions.Single().PullRequests);
+    }
+
+    /// <summary>A <see cref="StubGitHub"/> whose listings wait for <see cref="Release"/>.</summary>
+    private sealed class GatedGitHub(StubGitHub inner) : IGitHub
+    {
+        private readonly TaskCompletionSource _gate = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public void Release() => _gate.TrySetResult();
+        public bool Configured => true;
+        public Task<string?> LoginAsync(CancellationToken ct = default) => inner.LoginAsync(ct);
+        public async Task<PullRequestListing> ListAsync(string repo, CancellationToken ct = default)
+        {
+            await _gate.Task.WaitAsync(ct);
+            return await inner.ListAsync(repo, ct);
+        }
+        public Task<PullRequestStatus> GetAsync(string url, CancellationToken ct = default) => inner.GetAsync(url, ct);
+        public Task MarkReadyAsync(string url, CancellationToken ct = default) => inner.MarkReadyAsync(url, ct);
+        public Task MergeAsync(string url, string? headSha = null, CancellationToken ct = default) => inner.MergeAsync(url, headSha, ct);
+    }
+
+    [Fact]
+    public async Task Poll_ASlowGitHub_DoesNotHoldBackThePublish_AndRequestsAPollWhenItsStatusesArrive()
+    {
+        var stub = new StubGitHub();
+        stub.ByRepo["acme/widgets"] = [new("https://github.com/acme/widgets/pull/9", "fyrd/shared-memory")];
+        var gh = new GatedGitHub(stub);
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "idle", role: "builder", raw: LiveBuilderRaw));
+        var runner = new HubRunner(_cloud, _memory, _personas, _registry, _controller, _state, _home.Paths, _time, _ledger, _guard,
+            _pending, _owner, new OwnedPullRequests(gh, _time), prWait: TimeSpan.FromMilliseconds(20));
+
+        await runner.PollOnceAsync(default).WaitAsync(TimeSpan.FromSeconds(10));
+
+        Assert.Empty(_state.Sessions.Single().PullRequests); // published without waiting for GitHub
+        Assert.False(_state.PollRequested.IsCompleted);
+
+        gh.Release();
+        await _state.PollRequested.WaitAsync(TimeSpan.FromSeconds(10));
+        await runner.PollOnceAsync(default);
+
+        Assert.Equal(["https://github.com/acme/widgets/pull/9"], _state.Sessions.Single().PullRequests);
+        Assert.Single(stub.Listed); // the second pass used the listing the first one started
+    }
+
+    [Fact]
+    public async Task Poll_AnUnchangedIdleSession_IsReadOncePerIdleInterval()
+    {
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "idle", role: "builder"));
+        var runner = Make();
+
+        await runner.PollOnceAsync(default);
+        await runner.PollOnceAsync(default);
+        Assert.Equal(1, _cloud.ListEventCalls);
+        Assert.Single(_state.Sessions); // still shown on the pass that skipped it
+
+        _time.Advance(HubRunner.DefaultIdleReadInterval);
+        await runner.PollOnceAsync(default);
+        Assert.Equal(2, _cloud.ListEventCalls);
+    }
+
+    [Fact]
+    public async Task Poll_ANonIdleSession_IsReadEveryPass()
+    {
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "running", role: "builder"),
+            Hub("s2", "builder-2", "requires_action", role: "builder"));
+        var runner = Make();
+
+        await runner.PollOnceAsync(default);
+        await runner.PollOnceAsync(default);
+
+        Assert.Equal(4, _cloud.ListEventCalls);
+    }
+
+    private static string TurnRaw(string summary, double cost) =>
+        JsonSerializer.Serialize(new
+        {
+            external_metadata = new
+            {
+                post_turn_summary = new { status_category = "completed", recent_action = summary },
+                usage = new { cost_usd = cost },
+            },
+        });
+
+    [Fact]
+    public async Task Poll_AnIdleSession_IsReadAtOnce_WhenItsStatusChanges_AndOnceMoreOnTheNextPass()
+    {
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "running", role: "builder"));
+        var runner = Make();
+        await runner.PollOnceAsync(default);
+
+        // running -> idle: the turn's last events are read on the pass that sees the change...
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "idle", role: "builder"));
+        _cloud.AddAssistantEvent("s1", "e1", Remember("role", "Use pnpm, not npm."));
+        await runner.PollOnceAsync(default);
+        Assert.Equal(2, _cloud.ListEventCalls);
+        Assert.Contains(_memory.List("builder"), m => m.Text == "Use pnpm, not npm.");
+
+        // ...and once more, in case they lagged the status.
+        await runner.PollOnceAsync(default);
+        Assert.Equal(3, _cloud.ListEventCalls);
+
+        await runner.PollOnceAsync(default);
+        Assert.Equal(3, _cloud.ListEventCalls); // settled and unchanged: skipped
+    }
+
+    [Fact]
+    public async Task Poll_AnIdleSession_IsReadAtOnce_WhenATurnEndedBetweenTwoPasses()
+    {
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "idle", role: "builder", raw: TurnRaw("first", 0.5)));
+        var runner = Make();
+        await runner.PollOnceAsync(default);
+        await runner.PollOnceAsync(default);
+        Assert.Equal(1, _cloud.ListEventCalls);
+
+        // A whole turn ran between passes: idle at both, but its summary and cost moved.
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "idle", role: "builder", raw: TurnRaw("second", 0.7)));
+        _cloud.AddAssistantEvent("s1", "e1", Remember("role", "Run the linter first."));
+        await runner.PollOnceAsync(default);
+
+        Assert.Equal(2, _cloud.ListEventCalls);
+        Assert.Contains(_memory.List("builder"), m => m.Text == "Run the linter first.");
+    }
+
+    [Fact]
+    public async Task Poll_AFailedReadOfAnIdleSession_IsRetriedOnTheNextPass()
+    {
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "idle", role: "builder"));
+        var runner = Make();
+        await runner.PollOnceAsync(default);
+        _time.Advance(HubRunner.DefaultIdleReadInterval);
+        _cloud.ThrowOnListEventsFor("s1", new CloudSessionApiException(502, "bad gateway"));
+
+        await runner.PollOnceAsync(default); // due by the interval, and fails
+        await runner.PollOnceAsync(default); // still due: the failure did not count as a read
+
+        Assert.Equal(3, _cloud.ListEventCalls);
+    }
+
+    [Fact]
+    public async Task Poll_ARefreshThatFinishesInTime_IsPublished_WithoutRequestingAnotherPoll()
+    {
+        var gh = new StubGitHub();
+        gh.ByRepo["acme/widgets"] = [new("https://github.com/acme/widgets/pull/9", "fyrd/shared-memory")];
+        _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "idle", role: "builder", raw: LiveBuilderRaw));
+
+        await Make(gh).PollOnceAsync(default);
+
+        Assert.Equal(["https://github.com/acme/widgets/pull/9"], _state.Sessions.Single().PullRequests);
+        await Task.Delay(50); // a stray continuation would complete the request on the thread pool
+        Assert.False(_state.PollRequested.IsCompleted);
     }
 
     private static PullRequestHead OpenHead(int n, string head, string @base, string checks = "passing") =>
@@ -875,5 +1024,284 @@ public sealed class HubRunnerTests : IDisposable
 
         Assert.Single(_state.Sessions);
         Assert.Contains("interrupt down", _state.LastError);
+    }
+
+    // ---- fyrd-prs blocks and the session → PR cache ----
+
+    private static string PrBlock(params string[] urls) => "My checkouts.\n```fyrd-prs\n" + string.Join("\n", urls) + "\n```\n";
+
+    private string SessionPrsFile => Path.Combine(_home.Paths.HubDir, "session-prs.json");
+
+    [Fact]
+    public async Task Poll_PrBlock_InAnAssistantEvent_BecomesTheSessionsPr_AndIsCached()
+    {
+        _cloud.SetByTag("fyrd-hub", Hub("session_s1", "researcher-1", role: "researcher"), Hub("session_s2", "builder-2", role: "builder"));
+        _cloud.AddAssistantEvent("session_s1", "e1", PrBlock("https://github.com/acme/widgets/pull/12", "not a url", "https://github.com/acme/other/pull/3"));
+        // A user turn is not the session's own claim.
+        _cloud.AddEvent("session_s2", new SessionEvent("u1", "user", DateTimeOffset.UnixEpoch, PrBlock("https://github.com/acme/widgets/pull/99"), FakeCloudSessions.Empty));
+
+        await Make().PollOnceAsync(default);
+
+        Assert.Equal(["https://github.com/acme/widgets/pull/12", "https://github.com/acme/other/pull/3"], _state.Sessions.Single(v => v.Id == "session_s1").PullRequests);
+        Assert.Empty(_state.Sessions.Single(v => v.Id == "session_s2").PullRequests);
+        var cached = new SessionPullRequests(_home.Paths, _time).For("session_s1");
+        Assert.All(cached, p => Assert.Equal(SessionPullRequests.FromBlock, p.Source));
+        Assert.Empty(new SessionPullRequests(_home.Paths, _time).For("session_s2"));
+    }
+
+    [Fact]
+    public async Task Poll_PrBlock_InASubagentsMessage_IsIgnored_ButItsRememberBlockStillCounts()
+    {
+        _cloud.SetByTag("fyrd-hub", Hub("session_s1", "builder-ab12", role: "builder"));
+        // A worker's message inside the session carries the tool call it answers: it is not the session's own reply.
+        var raw = JsonDocument.Parse("""{"parent_tool_use_id":"toolu_1"}""").RootElement.Clone();
+        _cloud.AddEvent("session_s1", new SessionEvent("w1", "assistant", DateTimeOffset.UnixEpoch,
+            Remember("role", "Use pnpm.") + PrBlock("https://github.com/acme/widgets/pull/77"), raw));
+        _cloud.AddAssistantEvent("session_s1", "e2", PrBlock("https://github.com/acme/widgets/pull/12"));
+
+        await Make().PollOnceAsync(default);
+
+        Assert.Equal(["https://github.com/acme/widgets/pull/12"], _state.Sessions.Single().PullRequests);
+        Assert.Single(_memory.List("builder"));
+    }
+
+    [Fact]
+    public async Task Poll_PrBlock_IsCapturedOnce_TheCursorSkipsItAfterARestart()
+    {
+        _cloud.SetByTag("fyrd-hub", Hub("session_s1", "researcher-1", role: "researcher"));
+        _cloud.AddAssistantEvent("session_s1", "e1", PrBlock("https://github.com/acme/widgets/pull/12"));
+        await Make().PollOnceAsync(default);
+        Assert.Contains("\"e1\"", File.ReadAllText(Path.Combine(_home.Paths.HubDir, "cursors.json")), StringComparison.Ordinal);
+
+        // Lose the cache: a restarted service must not capture the old event again, only new ones.
+        File.Delete(SessionPrsFile);
+        _cloud.AddAssistantEvent("session_s1", "e2", PrBlock("https://github.com/acme/widgets/pull/13"));
+        var restarted = new HubState();
+        await new HubRunner(_cloud, _memory, _personas, _registry, _controller, restarted, _home.Paths, _time, _ledger, _guard, _pending, _owner)
+            .PollOnceAsync(default);
+
+        Assert.Equal(["https://github.com/acme/widgets/pull/13"], restarted.Sessions.Single().PullRequests);
+    }
+
+    [Fact]
+    public async Task Poll_PrBlock_AndARememberBlock_InOneEvent_BothCount()
+    {
+        _cloud.SetByTag("fyrd-hub", Hub("session_s1", "builder-ab12", role: "builder"));
+        _cloud.AddAssistantEvent("session_s1", "e1", Remember("role", "Use pnpm.") + PrBlock("https://github.com/acme/widgets/pull/12"));
+
+        await Make().PollOnceAsync(default);
+
+        Assert.Single(_memory.List("builder"));
+        Assert.Equal(["https://github.com/acme/widgets/pull/12"], _state.Sessions.Single().PullRequests);
+    }
+
+    [Fact]
+    public async Task Poll_ABranchMatchedPr_StaysTheSessions_AfterTheMatchingNoLongerFindsIt()
+    {
+        var gh = new StubGitHub();
+        gh.ByRepo["acme/widgets"] = [OpenHead(8, "fyrd/base", "main"), OpenHead(9, "fyrd/shared-memory", "fyrd/base")];
+        _cloud.SetByTag("fyrd-hub", Hub("session_s1", "builder-1", "idle", role: "builder", raw: LiveBuilderRaw));
+        var runner = Make(gh);
+        await runner.PollOnceAsync(default);
+        Assert.Equal(["https://github.com/acme/widgets/pull/8", "https://github.com/acme/widgets/pull/9"], _state.Sessions.Single().PullRequests);
+
+        // The branch's PR merged and dropped out of the listing, and the session switched branch.
+        gh.ByRepo["acme/widgets"] = [OpenHead(10, "fyrd/next", "main")];
+        _cloud.SetByTag("fyrd-hub", Hub("session_s1", "builder-1", "idle", role: "builder", raw: LiveBuilderRaw.Replace("fyrd/shared-memory", "fyrd/next")));
+        _time.Advance(OwnedPullRequests.Ttl + TimeSpan.FromSeconds(1));
+        await runner.PollOnceAsync(default);
+
+        var v = _state.Sessions.Single();
+        Assert.Equal(["https://github.com/acme/widgets/pull/10", "https://github.com/acme/widgets/pull/8", "https://github.com/acme/widgets/pull/9"], v.PullRequests);
+        Assert.Equal(["https://github.com/acme/widgets/pull/8"], v.StackedPullRequests);
+        var cached = new SessionPullRequests(_home.Paths, _time).For("session_s1").ToDictionary(p => p.Url, p => p.Source);
+        Assert.Equal(SessionPullRequests.FromStack, cached["https://github.com/acme/widgets/pull/8"]);
+        Assert.Equal(SessionPullRequests.FromBranch, cached["https://github.com/acme/widgets/pull/9"]);
+        Assert.Equal(SessionPullRequests.FromBranch, cached["https://github.com/acme/widgets/pull/10"]);
+        // A restart still shows them from the cache, even before GitHub is read.
+        var fresh = new HubState();
+        await new HubRunner(_cloud, _memory, _personas, _registry, _controller, fresh, _home.Paths, _time, _ledger, _guard, _pending, _owner).PollOnceAsync(default);
+        Assert.Equal(3, fresh.Sessions.Single().PullRequests.Count);
+    }
+
+    private static PullRequestHead MergedHead(int n, string head, DateTimeOffset? created) =>
+        new($"https://github.com/acme/widgets/pull/{n}", head)
+        {
+            Base = "main", State = "merged", CreatedAt = created,
+            Status = new PullRequestStatus($"https://github.com/acme/widgets/pull/{n}", n, $"PR {n}", "merged", false, "none"),
+        };
+
+    [Fact]
+    public async Task Poll_AMergedPrOnTheSessionsBranch_IsCachedOnlyWhenOpenedAfterTheSessionStarted()
+    {
+        // A recycled peasant keeps its branch name: #5 merged before this session existed, #7 was opened by it.
+        var started = DateTimeOffset.Parse("2026-11-10T08:00:00Z");
+        var gh = new StubGitHub();
+        gh.ByRepo["acme/widgets"] =
+        [
+            MergedHead(5, "fyrd/shared-memory", started.AddDays(-3)),
+            MergedHead(6, "fyrd/shared-memory", null),
+            MergedHead(7, "fyrd/shared-memory", started.AddHours(1)),
+            OpenHead(8, "fyrd/shared-memory", "main"),
+        ];
+        var raw = LiveBuilderRaw.Replace("{\"session_context\"", $"{{\"created_at\":\"{started:O}\",\"session_context\"");
+        _cloud.SetByTag("fyrd-hub", Hub("session_s1", "builder-1", "idle", role: "builder", raw: raw));
+
+        await Make(gh).PollOnceAsync(default);
+
+        // The live view still shows every branch match; only the session's own are remembered.
+        Assert.Equal(["https://github.com/acme/widgets/pull/5", "https://github.com/acme/widgets/pull/6",
+            "https://github.com/acme/widgets/pull/7", "https://github.com/acme/widgets/pull/8"], _state.Sessions.Single().PullRequests);
+        Assert.Equal(["https://github.com/acme/widgets/pull/7", "https://github.com/acme/widgets/pull/8"],
+            new SessionPullRequests(_home.Paths, _time).For("session_s1").Select(p => p.Url));
+    }
+
+    [Fact]
+    public async Task Poll_AnOpenForkPrOnAMatchingBranchName_IsShownButNotCached()
+    {
+        var gh = new StubGitHub();
+        gh.ByRepo["acme/widgets"] =
+        [
+            OpenHead(8, "fyrd/shared-memory", "main") with { CrossRepository = true },
+            OpenHead(9, "fyrd/shared-memory", "main"),
+        ];
+        _cloud.SetByTag("fyrd-hub", Hub("session_s1", "builder-1", "idle", role: "builder", raw: LiveBuilderRaw));
+
+        await Make(gh).PollOnceAsync(default);
+
+        Assert.Equal(["https://github.com/acme/widgets/pull/8", "https://github.com/acme/widgets/pull/9"], _state.Sessions.Single().PullRequests);
+        Assert.Equal(["https://github.com/acme/widgets/pull/9"], new SessionPullRequests(_home.Paths, _time).For("session_s1").Select(p => p.Url));
+    }
+
+    [Fact]
+    public async Task Poll_AnOpenPrWhoseHeadIsTheDefaultBranch_IsShownButNotCached()
+    {
+        // The session is on main as well as its own branch: every open PR from main matches by name.
+        var gh = new StubGitHub();
+        gh.ByRepo["acme/widgets"] = [OpenHead(8, "main", "release"), OpenHead(9, "fyrd/shared-memory", "main")];
+        var raw = LiveBuilderRaw.Replace("{\"\":\"fyrd/shared-memory\"}", "{\"a\":\"fyrd/shared-memory\",\"b\":\"main\"}");
+        Assert.NotEqual(LiveBuilderRaw, raw);
+        _cloud.SetByTag("fyrd-hub", Hub("session_s1", "builder-1", "idle", role: "builder", raw: raw));
+
+        await Make(gh).PollOnceAsync(default);
+
+        Assert.Equal(["https://github.com/acme/widgets/pull/8", "https://github.com/acme/widgets/pull/9"], _state.Sessions.Single().PullRequests);
+        Assert.Equal(["https://github.com/acme/widgets/pull/9"], new SessionPullRequests(_home.Paths, _time).For("session_s1").Select(p => p.Url));
+    }
+
+    [Fact]
+    public async Task Poll_PrsStackedOnlyWithADefaultBranchHead_AreShownButNotCached()
+    {
+        // main -> release (#8) walks up to the open PR whose head is release (#7). The session's own stack (#9 <- #10) is cached.
+        var gh = new StubGitHub();
+        gh.ByRepo["acme/widgets"] = [
+            OpenHead(7, "release", "prod"), OpenHead(8, "main", "release"),
+            OpenHead(9, "fyrd/shared-memory", "main"), OpenHead(10, "fyrd/top", "fyrd/shared-memory"),
+        ];
+        var raw = LiveBuilderRaw.Replace("{\"\":\"fyrd/shared-memory\"}", "{\"a\":\"fyrd/shared-memory\",\"b\":\"main\"}");
+        Assert.NotEqual(LiveBuilderRaw, raw);
+        _cloud.SetByTag("fyrd-hub", Hub("session_s1", "builder-1", "idle", role: "builder", raw: raw));
+
+        await Make(gh).PollOnceAsync(default);
+
+        var v = _state.Sessions.Single();
+        Assert.Equal([7, 8, 9, 10], v.PullRequests.Select(PullRequestStacks.Number));
+        Assert.Equal([7, 10], v.StackedPullRequests.Select(PullRequestStacks.Number));
+        var cached = new SessionPullRequests(_home.Paths, _time).For("session_s1");
+        Assert.Equal([(9, SessionPullRequests.FromBranch), (10, SessionPullRequests.FromStack)],
+            cached.Select(p => (PullRequestStacks.Number(p.Url), p.Source)));
+    }
+
+    [Fact]
+    public async Task Poll_AStackMatch_IsNotCached_WhenTheListingDidNotSayWhichBranchIsTheDefault()
+    {
+        var gh = new StubGitHub { DefaultBranch = null };
+        gh.ByRepo["acme/widgets"] = [OpenHead(9, "fyrd/shared-memory", "main"), OpenHead(10, "fyrd/top", "fyrd/shared-memory")];
+        _cloud.SetByTag("fyrd-hub", Hub("session_s1", "builder-1", "idle", role: "builder", raw: LiveBuilderRaw));
+
+        await Make(gh).PollOnceAsync(default);
+
+        Assert.Equal([9, 10], _state.Sessions.Single().PullRequests.Select(PullRequestStacks.Number));
+        Assert.Empty(new SessionPullRequests(_home.Paths, _time).For("session_s1"));
+    }
+
+    [Fact]
+    public async Task Poll_ADirectMatch_IsNotCached_WhenTheListingDidNotSayWhichBranchIsTheDefault()
+    {
+        var gh = new StubGitHub { DefaultBranch = null };
+        gh.ByRepo["acme/widgets"] = [OpenHead(9, "fyrd/shared-memory", "main")];
+        _cloud.SetByTag("fyrd-hub", Hub("session_s1", "builder-1", "idle", role: "builder", raw: LiveBuilderRaw));
+
+        await Make(gh).PollOnceAsync(default);
+
+        Assert.Equal(["https://github.com/acme/widgets/pull/9"], _state.Sessions.Single().PullRequests);
+        Assert.Empty(new SessionPullRequests(_home.Paths, _time).For("session_s1"));
+    }
+
+    [Fact]
+    public async Task Poll_ViewUnion_ListsALivePrOnce_EvenWhenTheBlockSpelledItInAnotherCase()
+    {
+        var gh = new StubGitHub();
+        gh.ByRepo["acme/widgets"] = [OpenHead(9, "fyrd/shared-memory", "main")];
+        _cloud.SetByTag("fyrd-hub", Hub("session_s1", "builder-1", "idle", role: "builder", raw: LiveBuilderRaw));
+        _cloud.AddAssistantEvent("session_s1", "e1", PrBlock("https://github.com/ACME/Widgets/pull/9", "https://github.com/acme/elsewhere/pull/4"));
+
+        await Make(gh).PollOnceAsync(default);
+
+        var v = _state.Sessions.Single();
+        Assert.Equal(["https://github.com/acme/widgets/pull/9", "https://github.com/acme/elsewhere/pull/4"], v.PullRequests);
+        Assert.Empty(v.StackedPullRequests);
+        // Statuses are published for what the listing knows; the details pane reads the rest live.
+        Assert.Equal(["https://github.com/acme/widgets/pull/9"], _state.PullRequests.Keys);
+    }
+
+    [Fact]
+    public async Task Poll_ABlockUrlAndABranchMatchInAnotherCase_AreOnePr_InLowerCase_WithItsStatus()
+    {
+        var gh = new StubGitHub();
+        const string Spelled = "https://github.com/Acme/widgets/pull/1"; // as GitHub names the repo
+        gh.ByRepo["acme/widgets"] = [new(Spelled, "fyrd/shared-memory")
+        {
+            Base = "main", State = "open", Status = new PullRequestStatus(Spelled, 1, "PR 1", "open", false, "passing"),
+        }];
+        _cloud.SetByTag("fyrd-hub", Hub("session_s1", "builder-1", "idle", role: "builder", raw: LiveBuilderRaw));
+        _cloud.AddAssistantEvent("session_s1", "e1", PrBlock("https://github.com/ACME/Widgets/pull/1"));
+
+        await Make(gh).PollOnceAsync(default);
+
+        const string Url = "https://github.com/acme/widgets/pull/1";
+        Assert.Equal([Url], _state.Sessions.Single().PullRequests);
+        Assert.Equal([Url], _state.PullRequests.Keys);
+        Assert.Equal(Url, _state.PullRequests[Url].Url);
+        Assert.Equal([Url], new SessionPullRequests(_home.Paths, _time).For("session_s1").Select(p => p.Url));
+    }
+
+    [Fact]
+    public async Task Poll_ReapsTheCacheOfArchivedAndDeletedSessions_KeepsUnreadableOnes()
+    {
+        var store = new SessionPullRequests(_home.Paths, _time);
+        foreach (var id in new[] { "session_archived", "session_deleted", "session_unreadable", "session_s1" }) store.Add(id, ["https://github.com/acme/widgets/pull/1"], SessionPullRequests.FromBlock);
+        _cloud.SetSession(Hub("session_archived", "builder-old", "archived", role: "builder"));
+        // "session_unreadable" is listed but its history read fails this pass: alive as far as anyone knows.
+        _cloud.SetByTag("fyrd-hub", Hub("session_s1", "builder-1", role: "builder"), Hub("session_unreadable", "builder-3", role: "builder"));
+        _cloud.ThrowOnListEventsFor("session_unreadable", new HttpRequestException("reset"));
+
+        await Make().PollOnceAsync(default);
+
+        Assert.Equal(["session_s1", "session_unreadable"], new SessionPullRequests(_home.Paths, _time).SessionIds());
+        Assert.Equal(["https://github.com/acme/widgets/pull/1"], _state.Sessions.Single(v => v.Id == "session_unreadable").PullRequests);
+    }
+
+    [Fact]
+    public async Task Poll_ATransientErrorWhileReaping_KeepsTheCache_AndIsReported()
+    {
+        new SessionPullRequests(_home.Paths, _time).Add("session_gone", ["https://github.com/acme/widgets/pull/1"], SessionPullRequests.FromBlock);
+        _cloud.SetByTag("fyrd-hub", Hub("session_s1", "builder-1", role: "builder"));
+        _cloud.ThrowOnGetFor("session_gone", new CloudSessionApiException(500, "oops"));
+
+        await Make().PollOnceAsync(default);
+
+        Assert.Equal(["session_gone"], new SessionPullRequests(_home.Paths, _time).SessionIds());
+        Assert.False(_state.SignedOut);
     }
 }

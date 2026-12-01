@@ -3,10 +3,14 @@ using Fyrd.Core.CloudSessions;
 
 namespace Fyrd.Core.Hub;
 
-/// <summary>One pending <c>AskUserQuestion</c> item. <c>Input</c> is the raw <c>request.input</c> of its <c>can_use_tool</c> request.</summary>
+/// <summary>
+/// One pending <c>AskUserQuestion</c> item. <c>Input</c> is the raw <c>request.input</c> of its <c>can_use_tool</c> request.
+/// <c>Descriptions</c> runs parallel to <c>Options</c>: each option's <c>description</c> text, or null where it has none.
+/// </summary>
 public sealed record HubQuestion(
     string Id, string SessionId, string SessionTitle, string Question, IReadOnlyList<string> Options, bool MultiSelect,
-    DateTimeOffset AskedAt, string ToolUseId, string RequestId, JsonElement Input);
+    DateTimeOffset AskedAt, string ToolUseId, string RequestId, JsonElement Input,
+    IReadOnlyList<string?>? Descriptions = null);
 
 public sealed record HubSessionView(
     string Id, string Title, string Role, string Status, string? Repo, string? Branch,
@@ -32,6 +36,42 @@ public sealed record HubSessionView(
 
     /// <summary>True while the peasant has a background worker running: it can look idle to the cloud API yet still be working.</summary>
     public bool WorkersRunning => Tags.Contains(WorkersRunningTag);
+
+    /// <summary>A child's tag naming the controller that owns it: <c>fyrd-parent-&lt;controllerSessionId&gt;</c>.</summary>
+    public const string ParentTagPrefix = "fyrd-parent-";
+
+    /// <summary>The tag of a standing session (Tuner, Monitor): outside every swarm, never archived by a cascade.</summary>
+    public const string NoParentTag = "fyrd-parent-none";
+
+    /// <summary>
+    /// The controller that owns this session (its <c>fyrd-parent-</c> tag). Null for a controller, a standing session and
+    /// a session with no parent tag (an orphan, unless <see cref="Standing"/>).
+    /// </summary>
+    public string? ParentId { get; init; }
+
+    /// <summary>A Tuner or Monitor kept outside swarms (see <see cref="IsStanding"/>).</summary>
+    public bool Standing { get; init; }
+
+    /// <summary>A controller's launch summary (the first line of its instructions); null for other sessions.</summary>
+    public string? Summary { get; init; }
+
+    /// <summary>The first <c>fyrd-parent-&lt;x&gt;</c> tag whose <c>x</c> is a session id; <c>none</c> and malformed values are null.</summary>
+    public static string? ParentOf(IEnumerable<string> tags) =>
+        tags.Where(t => t.StartsWith(ParentTagPrefix, StringComparison.Ordinal))
+            .Select(t => t[ParentTagPrefix.Length..])
+            .FirstOrDefault(IsSessionId);
+
+    /// <summary>Tagged <c>fyrd-parent-none</c>, or a <c>tuner</c> or <c>monitor</c> from before swarms (no parent tag at all).</summary>
+    public static bool IsStanding(string role, IEnumerable<string> tags)
+    {
+        var list = tags as IReadOnlyCollection<string> ?? tags.ToList();
+        if (list.Contains(NoParentTag)) return true;
+        return role is "tuner" or "monitor" && !list.Any(t => t.StartsWith(ParentTagPrefix, StringComparison.Ordinal));
+    }
+
+    private static bool IsSessionId(string id) =>
+        id.Length > "session_".Length && id.StartsWith("session_", StringComparison.Ordinal)
+        && id.Skip("session_".Length).All(char.IsAsciiLetterOrDigit);
 }
 
 /// <summary>
@@ -80,7 +120,7 @@ public sealed class HubState(TimeProvider? time = null)
     /// <summary>Completes once someone has asked for a poll since the poll loop last reset it.</summary>
     public Task PollRequested => Volatile.Read(ref _pollRequest).Task;
 
-    /// <summary>Wakes the poll loop now (for example right after adopting a Controller).</summary>
+    /// <summary>Wakes the poll loop now (for example right after creating a Controller).</summary>
     public void RequestPoll() => Volatile.Read(ref _pollRequest).TrySetResult();
 
     /// <summary>Called by the poll loop before a pass; a request made during the pass wakes the next wait.</summary>
@@ -93,6 +133,47 @@ public sealed class HubState(TimeProvider? time = null)
 
     public IReadOnlyList<HubSessionView> Sessions => _sessions;
     public IReadOnlyList<HubQuestion> Questions => _questions;
+
+    private volatile IReadOnlyList<HubNotification> _notifications = [];
+    private readonly HashSet<string> _droppedNotifications = new(StringComparer.Ordinal);
+
+    /// <summary>Sessions waiting on the owner through a plain-text question (see <see cref="HubNotifications"/>), oldest first.</summary>
+    public IReadOnlyList<HubNotification> Notifications => _notifications;
+
+    /// <summary>Replaces the notifications the last pass found, leaving out any dropped since (dismissed, or answered by a message).</summary>
+    public void PublishNotifications(IReadOnlyList<HubNotification> notifications)
+    {
+        lock (_gate)
+        {
+            var found = notifications.Select(n => n.Id).ToHashSet(StringComparer.Ordinal);
+            _droppedNotifications.IntersectWith(found);
+            _notifications = notifications.Where(n => !_droppedNotifications.Contains(n.Id)).OrderBy(n => n.At).ToArray();
+        }
+    }
+
+    /// <summary>Removes one notification now, before the next poll; false when it is not showing.</summary>
+    public bool DropNotification(string id)
+    {
+        lock (_gate)
+        {
+            if (_notifications.All(n => n.Id != id)) return false;
+            _droppedNotifications.Add(id);
+            _notifications = _notifications.Where(n => n.Id != id).ToArray();
+            return true;
+        }
+    }
+
+    /// <summary>Drops the session's notifications (the owner just messaged it); the ids dropped.</summary>
+    public IReadOnlyList<string> DropNotificationsFor(string sessionId)
+    {
+        lock (_gate)
+        {
+            var ids = _notifications.Where(n => n.SessionId == sessionId).Select(n => n.Id).ToList();
+            foreach (var id in ids) _droppedNotifications.Add(id);
+            if (ids.Count > 0) _notifications = _notifications.Where(n => n.SessionId != sessionId).ToArray();
+            return ids;
+        }
+    }
 
     public HubBudgetView? Budget => _budget;
 

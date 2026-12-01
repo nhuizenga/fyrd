@@ -1,15 +1,16 @@
 import type { Page } from "@playwright/test";
-import type { HubPersona, HubQuestion, MemoryEntry, HubSessionView, HubState, PullRequestStatus, StackMergeView, TranscriptItem } from "../src/types";
+import type { ControllerLaunch, HubPersona, HubQuestion, MemoryEntry, HubSessionView, HubState, PullRequestStatus, StackMergeView, TranscriptItem } from "../src/types";
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
 
 export const session = (o: Partial<HubSessionView>): HubSessionView => ({
   id: "session_x", title: "builder-x", role: "builder", status: "idle", repo: null, branch: null,
-  createdAt: minutesAgo(60 * 26), lastActivity: minutesAgo(5), pullRequests: [], tags: ["fyrd-hub", "fyrd-role-builder"], ...o,
+  createdAt: minutesAgo(60 * 26), lastActivity: minutesAgo(5), pullRequests: [], tags: ["fyrd-hub", "fyrd-role-builder"],
+  parentId: "session_ctl", standing: false, ...o,
 });
 
 export const SESSIONS: HubSessionView[] = [
-  session({ id: "session_ctl", title: "Controller role", role: "controller", tags: [] }),
+  session({ id: "session_ctl", title: "Controller role", role: "controller", tags: ["fyrd-hub", "fyrd-role-controller"], parentId: null, summary: "Ship the prime sieve" }),
   session({
     id: "session_b1", title: "builder-prime-sieve", status: "running", repo: "acme/sieve",
     cost: { costToday: 47.5, limitUsd: 50, ratio: 0.95, estimated: true, blocked: null, canExtend: true, exempt: false },
@@ -41,7 +42,7 @@ export const LONG_TITLE = "Draft with mixed checks and a very long title that mu
 
 export const QUESTION: HubQuestion = {
   id: "session_b2:req1:0", sessionId: "session_b2", sessionTitle: "builder-docs", question: "Which docs format?",
-  options: ["Markdown", "AsciiDoc"], multiSelect: false, askedAt: minutesAgo(3), toolUseId: "tu_docs",
+  options: ["Markdown", "AsciiDoc"], descriptions: ["Plain text that renders anywhere", null], multiSelect: false, askedAt: minutesAgo(3), toolUseId: "tu_docs",
   requestId: "req1", input: {},
 };
 
@@ -64,13 +65,14 @@ export const docsTranscript = (): TranscriptItem[] => [
   item({ text: "Line one of the agent's reply.\n\nLine two.\n\nLine three.\n\nLine four.\n\nLine five, the latest." }),
   item({
     kind: "question", text: "Which docs format?", toolUseId: "tu_docs",
-    questions: [{ question: "Which docs format?", multiSelect: false, options: [{ label: "Markdown" }, { label: "AsciiDoc" }] }],
+    questions: [{ question: "Which docs format?", multiSelect: false, options: [{ label: "Markdown", description: "Plain text that renders anywhere" }, { label: "AsciiDoc" }] }],
   }),
 ];
 
 const PERSONAS: HubPersona[] = [
-  { id: "controller", name: "Controller", model: "claude-opus-5-5", definition: "Control.", locked: true },
-  { id: "builder", name: "Builder", model: "claude-sonnet-5-5", definition: "Build.", locked: false },
+  { id: "controller", name: "Controller", model: "claude-opus-5-5", defaultModel: "claude-opus-5-5", definition: "Control.", locked: true },
+  { id: "builder", name: "Builder", model: "claude-sonnet-5-5", defaultModel: "claude-sonnet-5-5", definition: "Build.", locked: false },
+  { id: "reviewer", name: "Reviewer", model: "claude-opus-5-5", defaultModel: "claude-sonnet-5-5", definition: "Review.", locked: false },
 ];
 
 const sse = (items: TranscriptItem[]) =>
@@ -89,6 +91,10 @@ export interface MockOptions {
   message?: { delayMs: number; status?: number };
   /** Peasant shared-memory proposals waiting for approval. */
   pending?: { id: string; text: string; source: string; sessionId: string; at: string }[];
+  /** Refuse `POST /api/hub/controllers` with this 409 detail (the session cap). */
+  launchRefused?: string;
+  /** Controller launches the state lists from the start. */
+  launches?: ControllerLaunch[];
   /** Session rows to serve instead of the defaults. */
   sessions?: HubSessionView[];
   /** A live `progress` frame per session, sent after its items. */
@@ -103,7 +109,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     sessions: [...(opts.sessions ?? SESSIONS), ...(opts.stack ? [STACK_SESSION] : [])].map((x) => (opts.prs && x.id === "session_b1" ? { ...x, pullRequests: opts.prs.map((p) => p.url) } : x)), questions: opts.questions ?? [], signedOut: false, lastError: null,
     lastPollAt: new Date().toISOString(),
     budget: { date: "2026-11-01", timeZone: "UTC", fyrdCostToday: 120, fyrdLimitUsd: 500, fyrdBlocked: false },
-    controller: { sessionId: "session_ctl", url: "https://claude.ai/code/session_ctl" },
+    launches: opts.launches ?? [],
     pendingMemory: opts.pending?.length ?? 0,
     gitHub: { configured: true, login: "octocat", error: null },
     pullRequests: opts.stack ? Object.fromEntries(STACK_PRS.map((p) => [p.url, p])) : {},
@@ -146,17 +152,45 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
         ? { status: opts.message.status, json: { detail: "Upstream down" } }
         : { status: 204 });
     }
+    // New controller: refused at the cap when asked to, else a starting… launch the state lists from now on.
+    if (req.method() === "POST" && path === "/api/hub/controllers") {
+      if (opts.launchRefused) return route.fulfill({ status: 409, json: { detail: opts.launchRefused } });
+      const body = req.postDataJSON() as { model: string; instructions: string };
+      const launch = {
+        pendingId: `launch_${(state.launches?.length ?? 0) + 1}`, name: "controller-2612011500",
+        summary: body.instructions.split("\n")[0], model: body.model, startedAt: new Date().toISOString(), sessionId: null, error: null,
+      };
+      state.launches = [...(state.launches ?? []), launch];
+      return route.fulfill({ status: 202, json: { pendingId: launch.pendingId, name: launch.name } });
+    }
+    const dismiss = /^\/api\/hub\/controllers\/launches\/([^/]+)\/dismiss$/.exec(path);
+    if (dismiss) {
+      state.launches = (state.launches ?? []).filter((l) => l.pendingId !== dismiss[1]);
+      return route.fulfill({ status: 204 });
+    }
     if (path === "/api/hub/state") return route.fulfill({ json: state });
     if (/^\/api\/hub\/sessions\/[^/]+\/budget$/.test(path)) {
       return route.fulfill({ json: { costToday: 47.5, limitUsd: 75, ratio: 0.63, estimated: true, blocked: null, canExtend: false, exempt: false } });
     }
     if (path === "/api/hub/personas") return route.fulfill({ json: PERSONAS });
+    const persona = /^\/api\/hub\/personas\/([^/]+)(\/reset)?$/.exec(path);
+    if (persona && req.method() !== "GET") {
+      const p = PERSONAS.find((x) => x.id === persona[1])!;
+      return route.fulfill({ json: { ...p, model: persona[2] ? p.defaultModel : (req.postDataJSON() as { model: string }).model } });
+    }
+    if (path === "/api/hub/session-skills") return route.fulfill({ json: [] });
+    if (path === "/api/hub/session-skills/setup-script") {
+      return route.fulfill({ json: {
+        mode: "inline", confirmed: false, environmentId: null, skills: [], pluginSkills: [], inlineSkills: [], missingDefaults: [],
+        script: "# >>> fyrd plugin >>>\n# <<< fyrd plugin <<<\n", repository: "nhuizenga/fyrd",
+      } });
+    }
     if (/^\/api\/hub\/memory\/pending\/[^/]+\/approve$/.test(path)) return route.fulfill({ json: { id: "approved", text: "approved", source: "agent", at: new Date().toISOString() } });
     if (path === "/api/hub/memory/pending") return route.fulfill({ json: opts.pending ?? [] });
     if (path === "/api/hub/memory") return route.fulfill({ json: { scopes: [{ scope: "shared", label: "Shared", entries: opts.memory ?? [] }] } });
     if (path === "/api/session-order") return route.fulfill({ json: { sessions: [], groups: [] } });
     if (path === "/api/config") {
-      return route.fulfill({ json: { squadCap: 3, sessionCap: 20, environmentId: null, leadModel: "claude-opus-5-5", peerModel: "claude-sonnet-5-5", sessionDailyLimitUsd: 50, fyrdDailyLimitUsd: 500, timeZone: "UTC" } });
+      return route.fulfill({ json: { sessionCap: 20, environmentId: null, sessionDailyLimitUsd: 50, fyrdDailyLimitUsd: 500, timeZone: "UTC" } });
     }
     if (req.method() !== "GET") return route.fulfill({ status: 204 });
     return route.fulfill({ status: 404, json: { detail: "not mocked" } });

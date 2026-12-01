@@ -4,7 +4,13 @@ node_modules/
 .claude/settings.local.json
 .superpowers/
 bin/
+# The plugin's own bin/ holds only the fyrd command; anything else in it, and every other bin/, stays ignored.
+!/bin/
+/bin/*
+!/bin/fyrd
 obj/
+# dotnet test (--blame-hang-timeout writes hang dumps here)
+TestResults/
 runtime/src/Fyrd.Server/wwwroot/
 console/node_modules/
 spikes/cloud-sessions/out/
@@ -13,3 +19,5 @@ spikes/cloud-cli/out-*.txt
 # Playwright
 console/test-results/
 console/playwright-report/
+# Release assets built locally (scripts/release)
+out/

@@ -5,7 +5,7 @@ import * as api from "../api";
 import { FakeEventSource, item } from "../test/fakeEventSource";
 import { cost, hubState, question, session } from "../test/fixtures";
 import { useRoute } from "../route";
-import type { HubState, PullRequestStatus } from "../types";
+import type { ControllerLaunch, HubState, PullRequestStatus } from "../types";
 import type { ScreenProps } from "./ScreenProps";
 import SessionsScreen from "./SessionsScreen";
 
@@ -47,8 +47,29 @@ const two = () =>
       session({ id: "c", title: "controller", role: "controller", tags: [] }),
       session({ id: "b", title: "beta-2", status: "idle" }),
     ],
-    controller: { sessionId: "c", url: "https://claude.ai/code/c" },
   });
+
+/** Two swarms, a standing Tuner and an orphan. */
+const swarms = (o: Partial<HubState> = {}) =>
+  hubState({
+    sessions: [
+      session({ id: "c1", title: "controller-2612011430", role: "controller", summary: "rework session mgmt", lastActivity: "2026-12-01T14:00:00Z" }),
+      session({ id: "b1", title: "builder-a1", role: "builder", parentId: "c1" }),
+      session({ id: "v1", title: "validator-a1", role: "validator", parentId: "c1", status: "idle" }),
+      session({ id: "c2", title: "controller-2612010915", role: "controller", summary: "fix dbt lint", status: "idle", lastActivity: "2026-12-01T09:00:00Z" }),
+      session({ id: "r2", title: "reviewer-b1", role: "reviewer", parentId: "c2", status: "idle" }),
+      session({ id: "t", title: "tuner", role: "tuner", standing: true, status: "idle" }),
+      session({ id: "o", title: "builder-old", role: "builder", status: "idle" }),
+    ],
+    ...o,
+  });
+const rowButton = (name: string) =>
+  screen.getAllByRole("button", { name: new RegExp(name) }).find((b) => b.className.includes("row-btn"))!;
+const launch = (o: Partial<ControllerLaunch> = {}): ControllerLaunch => ({
+  pendingId: "launch_1", name: "controller-2612011500", summary: "ship the docs", model: "claude-opus-5-5",
+  startedAt: "2026-12-01T15:00:00Z", sessionId: null, error: null, done: false, ...o,
+});
+const before = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 
 it("controller pinned first", () => {
   renderScreen(two());
@@ -56,74 +77,177 @@ it("controller pinned first", () => {
   expect(rows[0]).toHaveTextContent("controller");
 });
 
-it("no controller shows the Adopt Controller panel", () => {
-  renderScreen(hubState());
-  expect(screen.getByText("Create a new session on claude.ai (no repo needed), then paste its session id here.")).toBeInTheDocument();
-  const link = screen.getByRole("link", { name: "Open claude.ai/code" });
-  expect(link).toHaveAttribute("href", "https://claude.ai/code");
-  expect(link).toHaveAttribute("target", "_blank");
-  expect(screen.queryByRole("button", { name: "Open Controller" })).not.toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Start Controller" })).not.toBeInTheDocument();
+describe("new controller", () => {
+  const form = () => screen.getByRole("form", { name: "New controller" });
+
+  it("new-controller form sits above search and the list", () => {
+    renderScreen(swarms());
+    const pane = screen.getByRole("complementary", { name: "Session list" });
+    expect(pane.firstElementChild).toBe(form());
+    expect(before(form(), screen.getByLabelText("Search sessions"))).toBe(true);
+    expect(before(screen.getByLabelText("Search sessions"), rowButton("controller-2612011430"))).toBe(true);
+    expect(screen.queryByRole("button", { name: /Open Controller|Replace Controller|Create Controller/ })).not.toBeInTheDocument();
+  });
+
+  it("model picker defaults to the controller persona's model", async () => {
+    vi.mocked(api.getPersonas).mockResolvedValue([
+      { id: "builder", name: "Builder", model: "claude-haiku-5-5", definition: "", locked: false },
+      { id: "controller", name: "Controller", model: "claude-sonnet-5-5", definition: "", locked: true },
+    ]);
+    renderScreen(swarms());
+    await vi.waitFor(() => expect(within(form()).getByRole("combobox", { name: "Model" })).toHaveTextContent("Sonnet 5.5 · claude-sonnet-5-5"));
+  });
+
+  it("Send posts model and instructions, clears the form and shows a starting row", async () => {
+    vi.mocked(api.getPersonas).mockResolvedValue([{ id: "controller", name: "Controller", model: "claude-opus-5-5", definition: "", locked: true }]);
+    vi.mocked(api.launchController).mockResolvedValue({ pendingId: "launch_x", name: "controller-2612011500" });
+    const onChanged = renderScreen(swarms());
+    await vi.waitFor(() => expect(api.getPersonas).toHaveBeenCalled());
+    const send = within(form()).getByRole("button", { name: "Send new controller" });
+    expect(send).toBeDisabled();
+    await userEvent.type(within(form()).getByLabelText("Instructions"), "Ship the docs{Enter}Then tidy up");
+    await userEvent.click(send);
+    expect(api.launchController).toHaveBeenCalledWith("claude-opus-5-5", "Ship the docs\nThen tidy up");
+    expect(within(form()).getByLabelText("Instructions")).toHaveValue("");
+    const starting = within(screen.getByRole("list", { name: "Starting controllers" })).getByRole("listitem");
+    expect(starting).toHaveTextContent("controller-2612011500");
+    expect(starting).toHaveTextContent("Ship the docs");
+    expect(starting).toHaveTextContent("starting…");
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it('Send at the cap shows the server\'s "N/cap sessions live" text', async () => {
+    vi.mocked(api.launchController).mockRejectedValue(Object.assign(new Error("20/20 sessions live"), { status: 409 }));
+    renderScreen(swarms());
+    await userEvent.type(within(form()).getByLabelText("Instructions"), "One more");
+    await userEvent.click(within(form()).getByRole("button", { name: "Send new controller" }));
+    expect(await within(form()).findByRole("alert")).toHaveTextContent("20/20 sessions live");
+    // The owner's words stay, to send again later.
+    expect(within(form()).getByLabelText("Instructions")).toHaveValue("One more");
+    expect(screen.queryByRole("list", { name: "Starting controllers" })).not.toBeInTheDocument();
+  });
+
+  it("a launch from the server shows as starting until its session is listed", () => {
+    renderScreen(swarms({ launches: [launch()] }));
+    const list = screen.getByRole("list", { name: "Starting controllers" });
+    expect(list).toHaveTextContent("controller-2612011500");
+    expect(list).toHaveTextContent("starting…");
+    expect(within(list).queryByRole("button", { name: /Dismiss/ })).not.toBeInTheDocument();
+  });
+
+  it("a finished launch whose session never listed can still be dismissed", async () => {
+    vi.mocked(api.dismissLaunch).mockResolvedValue(undefined);
+    renderScreen(swarms({ launches: [launch({ sessionId: "session_gone", done: true })] }));
+    const list = screen.getByRole("list", { name: "Starting controllers" });
+    await userEvent.click(within(list).getByRole("button", { name: "Dismiss controller-2612011500" }));
+    expect(api.dismissLaunch).toHaveBeenCalledWith("launch_1");
+  });
+
+  it("a failed launch row shows its error and can be dismissed", async () => {
+    vi.mocked(api.dismissLaunch).mockResolvedValue(undefined);
+    const onChanged = renderScreen(swarms({ launches: [launch({ error: "The claude CLI is not installed or not on PATH." })] }));
+    const list = screen.getByRole("list", { name: "Starting controllers" });
+    expect(within(list).getByRole("alert")).toHaveTextContent("The claude CLI is not installed or not on PATH.");
+    expect(list).not.toHaveTextContent("starting…");
+    await userEvent.click(within(list).getByRole("button", { name: "Dismiss controller-2612011500" }));
+    expect(api.dismissLaunch).toHaveBeenCalledWith("launch_1");
+    expect(onChanged).toHaveBeenCalled();
+  });
 });
 
-it("Adopt sends the trimmed session id and refreshes", async () => {
-  vi.mocked(api.adoptController).mockResolvedValue({ sessionId: "session_abc", url: "https://claude.ai/code/session_abc" });
-  const onChanged = renderScreen(hubState());
-  expect(screen.getByRole("button", { name: "Adopt" })).toBeDisabled();
-  await userEvent.type(screen.getByLabelText("Session id"), "  session_abc ");
-  await userEvent.click(screen.getByRole("button", { name: "Adopt" }));
-  expect(api.adoptController).toHaveBeenCalledWith("session_abc");
-  expect(onChanged).toHaveBeenCalled();
-  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-});
+describe("swarms", () => {
+  it("children are indented under their controller; selecting a child opens its thread", async () => {
+    renderScreen(swarms());
+    const swarm = screen.getByRole("region", { name: "controller-2612011430 swarm" });
+    const children = within(swarm).getByRole("list", { name: "controller-2612011430 sessions" });
+    expect(children).toHaveClass("swarm-children");
+    const titles = within(children).getAllByRole("button").filter((b) => b.className.includes("row-btn")).map((b) => b.textContent);
+    expect(titles).toEqual(["builder-a1", "validator-a1"]);
+    await userEvent.click(rowButton("validator-a1"));
+    expect(window.location.hash).toBe("#/sessions/v1");
+    expect(screen.getByRole("heading", { name: "validator-a1" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Message this session")).toBeInTheDocument();
+    await userEvent.click(rowButton("controller-2612011430"));
+    expect(window.location.hash).toBe("#/sessions/c1");
+  });
 
-it("Adopt error shows in an alert", async () => {
-  vi.mocked(api.adoptController).mockRejectedValue(
-    new Error("That session isn't available. Create a new one on claude.ai and paste its id."));
-  renderScreen(hubState());
-  await userEvent.type(screen.getByLabelText("Session id"), "session_gone");
-  await userEvent.click(screen.getByRole("button", { name: "Adopt" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("That session isn't available.");
-});
+  it("a collapsed controller shows its child count and a needs-input marker from a child", async () => {
+    renderScreen(swarms({ questions: [question({ sessionId: "r2", sessionTitle: "reviewer-b1" })] }));
+    const swarm = screen.getByRole("region", { name: "controller-2612010915 swarm" });
+    // Open, the marker is on the child that asks.
+    expect(within(rowButton("reviewer-b1")).getByRole("img", { name: "Needs your input" })).toBeInTheDocument();
+    expect(within(rowButton("controller-2612010915")).queryByRole("img", { name: "Needs your input" })).not.toBeInTheDocument();
+    await userEvent.click(within(swarm).getByRole("button", { name: "Collapse controller-2612010915", expanded: true }));
+    expect(screen.queryByText("reviewer-b1")).not.toBeInTheDocument();
+    const ctl = rowButton("controller-2612010915");
+    expect(within(ctl).getByLabelText("1 session")).toHaveTextContent("(1)");
+    expect(within(ctl).getByRole("img", { name: "Needs your input" })).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem("fyrd.swarms.collapsed") ?? "[]")).toEqual(["c2"]);
+  });
 
-it("Open Controller asks the server for a live Controller and opens that url", async () => {
-  const open = vi.spyOn(window, "open").mockReturnValue(null);
-  vi.mocked(api.openController).mockResolvedValue({ sessionId: "c2", url: "https://claude.ai/code/c2" });
-  renderScreen(two());
-  await userEvent.click(screen.getByRole("button", { name: "Open Controller" }));
-  expect(api.openController).toHaveBeenCalled();
-  expect(open).toHaveBeenCalledWith("https://claude.ai/code/c2", "_blank", "noopener");
-  expect(open).not.toHaveBeenCalledWith("https://claude.ai/code/c", "_blank", "noopener");
-});
+  it("restores collapsed swarms from storage", () => {
+    localStorage.setItem("fyrd.swarms.collapsed", JSON.stringify(["c1"]));
+    renderScreen(swarms());
+    expect(screen.queryByText("builder-a1")).not.toBeInTheDocument();
+    expect(screen.getByText("reviewer-b1")).toBeInTheDocument();
+  });
 
-it("Open Controller on 404 refreshes state instead of opening", async () => {
-  const open = vi.spyOn(window, "open").mockReturnValue(null);
-  vi.mocked(api.openController).mockRejectedValue(
-    Object.assign(new Error("No Controller yet. Create a session on claude.ai and adopt it."), { status: 404 }));
-  const onChanged = renderScreen(two());
-  await userEvent.click(screen.getByRole("button", { name: "Open Controller" }));
-  expect(onChanged).toHaveBeenCalled();
-  expect(open).not.toHaveBeenCalled();
-  expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-});
+  it("controllers needing input come first, then the most recent", () => {
+    const order = () => screen.getAllByRole("region").map((r) => r.getAttribute("aria-label")).filter((n) => n?.endsWith(" swarm"));
+    renderScreen(swarms());
+    expect(order()).toEqual(["controller-2612011430 swarm", "controller-2612010915 swarm"]);
+    cleanup();
+    renderScreen(swarms({ notifications: [{ id: "r2:1", sessionId: "r2", sessionTitle: "reviewer-b1", headline: "Which?", text: null, at: "2026-12-01T00:00:00Z" }] }));
+    expect(order()).toEqual(["controller-2612010915 swarm", "controller-2612011430 swarm"]);
+  });
 
-it("Replace Controller confirms, retires and refreshes", async () => {
-  vi.mocked(api.retireController).mockResolvedValue(undefined);
-  const onChanged = renderScreen(two());
-  await userEvent.click(screen.getByRole("button", { name: "Replace Controller" }));
-  expect(api.retireController).not.toHaveBeenCalled();
-  expect(screen.getByText("This archives the current Controller. You'll then adopt a new one.")).toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Archive and replace" }));
-  expect(api.retireController).toHaveBeenCalled();
-  expect(onChanged).toHaveBeenCalled();
-  expect(screen.queryByText("This archives the current Controller. You'll then adopt a new one.")).not.toBeInTheDocument();
-});
+  it("controller subtitle is its launch summary", () => {
+    renderScreen(swarms());
+    expect(within(rowButton("controller-2612011430")).getByText("rework session mgmt")).toBeInTheDocument();
+    expect(within(rowButton("controller-2612010915")).getByText("fix dbt lint")).toBeInTheDocument();
+  });
 
-it("Replace Controller can be cancelled", async () => {
-  renderScreen(two());
-  await userEvent.click(screen.getByRole("button", { name: "Replace Controller" }));
-  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
-  expect(api.retireController).not.toHaveBeenCalled();
+  it("Standing and Unassigned groups render below the swarms", () => {
+    renderScreen(swarms());
+    const standing = screen.getByRole("region", { name: "Standing sessions" });
+    const unassigned = screen.getByRole("region", { name: "Unassigned sessions" });
+    expect(within(standing).getByText("tuner")).toBeInTheDocument();
+    expect(within(unassigned).getByText("builder-old")).toBeInTheDocument();
+    const lastSwarm = screen.getByRole("region", { name: "controller-2612010915 swarm" });
+    expect(before(lastSwarm, standing)).toBe(true);
+    expect(before(standing, unassigned)).toBe(true);
+    expect(screen.queryByRole("region", { name: /Builder sessions|Validator sessions/ })).not.toBeInTheDocument();
+  });
+
+  it("archiving a controller asks for confirmation naming the child count, then archives", async () => {
+    vi.mocked(api.archiveSession).mockResolvedValue(undefined);
+    const onChanged = renderScreen(swarms());
+    await userEvent.click(screen.getByRole("button", { name: "Archive controller-2612011430" }));
+    expect(api.archiveSession).not.toHaveBeenCalled();
+    expect(screen.getByText("This archives the controller and its 2 sessions on claude.ai and removes them from this list.")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(api.archiveSession).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole("button", { name: "Archive controller-2612011430" }));
+    await userEvent.click(screen.getByRole("button", { name: "Archive controller and 2 sessions" }));
+    expect(api.archiveSession).toHaveBeenCalledWith("c1");
+    expect(onChanged).toHaveBeenCalled();
+  });
+
+  it("a controller has no rename button (the server refuses it)", () => {
+    renderScreen(swarms());
+    expect(screen.queryByRole("button", { name: "Rename controller-2612011430" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Rename builder-a1" })).toBeInTheDocument();
+  });
+
+  it("search keeps a controller whose child matches, with only the matching children", async () => {
+    renderScreen(swarms());
+    await userEvent.type(screen.getByLabelText("Search sessions"), "validator");
+    expect(rowButton("controller-2612011430")).toBeInTheDocument();
+    expect(screen.getByText("validator-a1")).toBeInTheDocument();
+    expect(screen.queryByText("builder-a1")).not.toBeInTheDocument();
+    expect(screen.queryByText("controller-2612010915")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Unassigned sessions" })).not.toBeInTheDocument();
+  });
 });
 
 it("session rows show the server-kept progress of sessions that are not selected", () => {
@@ -371,23 +495,28 @@ it("session block disables Send and Resume with an Alert", async () => {
   expect(screen.getByRole("button", { name: "Resume session" })).toBeDisabled();
 });
 
-it("fyrd block shows the paused Alert; the Controller stays sendable", async () => {
+it("every controller row is sendable under a fyrd block", async () => {
   const st = withCost({ blocked: "fyrd" });
-  st.sessions[1] = { ...st.sessions[1], cost: cost({ exempt: true, blocked: null }) };
+  const exempt = cost({ exempt: true, blocked: null });
+  st.sessions[1] = { ...st.sessions[1], cost: exempt };
+  st.sessions.push(session({ id: "c2", title: "controller-two", role: "controller", cost: exempt }));
   st.budget = { date: "2026-11-01", timeZone: "UTC", fyrdCostToday: 500, fyrdLimitUsd: 500, fyrdBlocked: true };
   renderScreen(st);
   await open(/alpha-1/);
-  expect(screen.getByRole("status")).toHaveTextContent("Sending is paused until midnight except for the Controller");
-  await userEvent.click(screen.getAllByRole("button", { name: /controller/ }).find((b) => b.className.includes("row-btn"))!);
-  expect(screen.queryByText(/Sending is paused/)).not.toBeInTheDocument();
-  await userEvent.type(screen.getByLabelText("Message this session"), "hi");
-  expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+  expect(screen.getByRole("status")).toHaveTextContent("Sending is paused until midnight except for controllers");
+  for (const name of [/controller$/, /controller-two$/]) {
+    await userEvent.click(screen.getAllByRole("button", { name }).find((b) => b.className.includes("row-btn"))!);
+    expect(screen.queryByText(/Sending is paused/)).not.toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText("Message this session"), "hi");
+    expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
+  }
 });
 
-it("Controller row says the limit is not enforced", async () => {
+it("a controller's cost says it has no spend limit", async () => {
   renderScreen(withCost({ exempt: true }, true));
   await userEvent.click(screen.getAllByRole("button", { name: /controller/ }).find((b) => b.className.includes("row-btn"))!);
-  expect(screen.getByText("Controller · limit not enforced")).toBeInTheDocument();
+  expect(screen.getByText("This controller has no spend limit")).toBeInTheDocument();
+  expect(screen.queryByText("Controller · limit not enforced")).not.toBeInTheDocument();
 });
 
 it("header shows the fyrd total against its limit", () => {
@@ -407,25 +536,23 @@ it("search filters by name", async () => {
   expect(screen.getByText("No sessions match that search.")).toBeInTheDocument();
 });
 
-it("list order: Controller, its controls, search, then the other sessions", () => {
+it("list order: form, search, the controller, then the unassigned sessions", () => {
   renderScreen(two());
   const pane = screen.getByRole("complementary", { name: "Session list" });
-  // Open/Replace are icon buttons on the Controller's own row.
-  const ctlRow = screen.getByRole("button", { name: /^(?!Export).*controller/ }).closest("li")!;
+  const ctlRow = screen.getByRole("button", { name: /^(?!Export|Archive|Collapse|Expand|Send).*controller/ }).closest("li")!;
   expect(pane).toContainElement(ctlRow);
-  expect(ctlRow).toContainElement(screen.getByRole("button", { name: "Open Controller" }));
-  expect(ctlRow).toContainElement(screen.getByRole("button", { name: "Replace Controller" }));
+  expect(ctlRow).toContainElement(screen.getByRole("button", { name: "Archive controller" }));
   const search = screen.getByLabelText("Search sessions");
-  const open = screen.getByRole("button", { name: "Open Controller" });
   const alpha = screen.getByRole("button", { name: /^(?!Archive|Rename|Export|Move).*alpha-1/ });
-  expect(open.compareDocumentPosition(search) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  expect(search.compareDocumentPosition(alpha) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(search.compareDocumentPosition(ctlRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(ctlRow.compareDocumentPosition(alpha) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(within(screen.getByRole("region", { name: "Unassigned sessions" })).getByText("alpha-1")).toBeInTheDocument();
 });
 
-it("search never hides the Controller", async () => {
+it("a search that matches no controller or child hides that controller", async () => {
   renderScreen(two());
   await userEvent.type(screen.getByLabelText("Search sessions"), "beta");
-  expect(screen.getByRole("button", { name: /^(?!Export).*controller/ })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^(?!Export|Archive|Collapse|Expand|Send).*controller/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /^(?!Archive|Rename|Export|Move).*alpha-1/ })).not.toBeInTheDocument();
 });
 
@@ -624,11 +751,11 @@ it("the key hints are icons and Send sits below the message box", async () => {
   expect(send.closest(".composer-actions")?.contains(box)).toBe(false);
 });
 
-it("each non-Controller session row has a trash button that confirms, then archives that session", async () => {
+it("each session row has a trash button that confirms, then archives that session", async () => {
   vi.mocked(api.archiveSession).mockResolvedValue(undefined);
   const onChanged = renderScreen(two());
-  expect(screen.getAllByRole("button", { name: /^Archive / })).toHaveLength(2);
-  expect(screen.queryByRole("button", { name: "Archive controller" })).not.toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: /^Archive / })).toHaveLength(3);
+  expect(screen.getByRole("button", { name: "Archive controller" })).toBeInTheDocument();
 
   await userEvent.click(screen.getByRole("button", { name: "Archive beta-2" }));
   expect(api.archiveSession).not.toHaveBeenCalled();
@@ -676,7 +803,7 @@ it("sessions are listed by role, then by name", () => {
     mk("1", "reviewer-a", "reviewer"), mk("2", "builder-10", "builder"), mk("3", "builder-2", "builder"), mk("4", "Alpha", "validator"),
   ].filter(Boolean) });
   const titles = screen.getAllByRole("button", { name: /^Archive / }).map((b) => b.getAttribute("aria-label"));
-  expect(titles).toEqual(["Archive builder-2", "Archive builder-10", "Archive reviewer-a", "Archive Alpha"]);
+  expect(titles).toEqual(["Archive controller", "Archive builder-2", "Archive builder-10", "Archive reviewer-a", "Archive Alpha"]);
 });
 
 it("a progress bubble shows the running tool's command", async () => {
@@ -728,7 +855,7 @@ it("session rows no longer show a role line", () => {
   renderScreen(two());
   const row = screen.getByRole("button", { name: /^(?!Archive|Rename|Export|Move).*alpha-1/ });
   expect(within(row).queryByText("builder")).not.toBeInTheDocument();
-  const ctl = screen.getByRole("button", { name: /^(?!Archive|Rename|Export|Move).*controller/ });
+  const ctl = screen.getByRole("button", { name: /^(?!Archive|Rename|Export|Move|Collapse|Expand|Send).*controller/ });
   expect(within(ctl).queryByText("Controller")).not.toBeInTheDocument();
 });
 
@@ -1308,10 +1435,13 @@ describe("live PR statuses", () => {
 describe("PR nudges", () => {
   const stateFor = (o: { controller?: boolean } = {}) => hubState({
     sessions: [
-      session({ id: "a", title: "alpha-1", role: "builder", repo: "acme/widgets", branch: "fyrd/alpha", pullRequests: [PR12] }),
+      session({
+        id: "a", title: "alpha-1", role: "builder", repo: "acme/widgets", branch: "fyrd/alpha", pullRequests: [PR12],
+        parentId: o.controller === false ? null : "c",
+      }),
+      session({ id: "c0", title: "other-controller", role: "controller", tags: [] }),
       session({ id: "c", title: "controller", role: "controller", tags: [] }),
     ],
-    controller: o.controller === false ? null : { sessionId: "c", url: "https://claude.ai/code/c" },
   });
   const openMenu = async (pr: PullRequestStatus, st = stateFor()) => {
     vi.mocked(api.pullRequests).mockResolvedValue([pr]);
@@ -1323,7 +1453,7 @@ describe("PR nudges", () => {
     return details;
   };
 
-  it("Request validation sends the exact text to the Controller and says so", async () => {
+  it("PR nudge Request validation goes to the PR's controller", async () => {
     const details = await openMenu(prStatus());
     await userEvent.click(await screen.findByRole("menuitem", { name: "Request validation" }));
     expect(api.sendMessage).toHaveBeenCalledWith("c", `Validate PR ${PR12}. Base branch: main. Builder: alpha-1 (a).`);
@@ -1357,11 +1487,11 @@ describe("PR nudges", () => {
     expect(api.sendMessage).toHaveBeenCalledWith("a", `Checks are failing on ${PR12}: lint. Fix them, run the tests, push, and reply as before.`);
   });
 
-  it("the Controller items are disabled without a Controller", async () => {
+  it('nudge disabled with "No controller for this PR"', async () => {
     await openMenu(prStatus(), stateFor({ controller: false }));
     const item = await screen.findByRole("menuitem", { name: "Request review" });
     expect(item).toHaveAttribute("aria-disabled", "true");
-    expect(item).toHaveAttribute("title", "No Controller");
+    expect(item).toHaveAttribute("title", "No controller for this PR");
     await userEvent.click(item);
     expect(api.sendMessage).not.toHaveBeenCalled();
   });
@@ -1580,61 +1710,4 @@ it("sends attached file ids with the message and shows the file names in the pen
   await userEvent.click(screen.getByRole("button", { name: "Send" }));
   expect(api.sendMessage).toHaveBeenCalledWith("a", "see attached", ["file_1"]);
   expect(await screen.findByText(/📎 notes\.txt/)).toBeInTheDocument();
-});
-
-describe("persona groups and manual order", () => {
-  const mixed = () =>
-    hubState({
-      sessions: [
-        session({ id: "b1", title: "builder-1", role: "builder" }),
-        session({ id: "b2", title: "builder-2", role: "builder" }),
-        session({ id: "v1", title: "validator-1", role: "validator" }),
-      ],
-    });
-  const titles = (group: string) =>
-    within(screen.getByRole("region", { name: `${group} sessions` }))
-      .getAllByRole("button", { name: /^(?!Archive|Rename|Export|Move).*-\d/ })
-      .map((b) => b.textContent ?? "");
-
-  it("groups by persona with a count chip, and collapsing keeps the name and count", async () => {
-    renderScreen(mixed());
-    const builder = screen.getByRole("region", { name: "Builder sessions" });
-    expect(within(builder).getByLabelText("2 sessions")).toBeInTheDocument();
-    await userEvent.click(within(builder).getByRole("button", { name: /Builder/, expanded: true }));
-    expect(within(builder).getByRole("button", { name: /Builder/, expanded: false })).toBeInTheDocument();
-    expect(within(builder).getByLabelText("2 sessions")).toBeInTheDocument();
-    expect(within(builder).queryByText(/builder-1/)).not.toBeInTheDocument();
-    expect(JSON.parse(localStorage.getItem("fyrd.collapsedPersonas") ?? "[]")).toEqual(["builder"]);
-  });
-
-  it("restores collapsed groups from storage", () => {
-    localStorage.setItem("fyrd.collapsedPersonas", JSON.stringify(["validator"]));
-    renderScreen(mixed());
-    expect(screen.queryByText(/validator-1/)).not.toBeInTheDocument();
-  });
-
-  it("moving a session or a group saves the new order", async () => {
-    vi.mocked(api.saveSessionOrder).mockResolvedValue({ sessions: [], groups: [] });
-    renderScreen(mixed());
-    await userEvent.click(screen.getByRole("button", { name: "Move builder-2 up" }));
-    expect(titles("Builder")[0]).toContain("builder-2");
-    expect(api.saveSessionOrder).toHaveBeenLastCalledWith({ sessions: ["b2", "b1", "v1"], groups: ["builder", "validator"] });
-    await userEvent.click(screen.getByRole("button", { name: "Move Validator group up" }));
-    expect(api.saveSessionOrder).toHaveBeenLastCalledWith({ sessions: ["v1", "b2", "b1"], groups: ["validator", "builder"] });
-  });
-
-  it("uses the saved order from the server", async () => {
-    vi.mocked(api.getSessionOrder).mockResolvedValue({ sessions: ["b2", "b1"], groups: ["validator", "builder"] });
-    renderScreen(mixed());
-    await screen.findByRole("button", { name: "Move Builder group up" });
-    expect(titles("Builder")[0]).toContain("builder-2");
-    const regions = screen.getAllByRole("region").map((r) => r.getAttribute("aria-label"));
-    expect(regions.indexOf("Validator sessions")).toBeLessThan(regions.indexOf("Builder sessions"));
-  });
-
-  it("reordering is off while searching", async () => {
-    renderScreen(mixed());
-    await userEvent.type(screen.getByLabelText("Search sessions"), "builder");
-    expect(screen.queryByRole("button", { name: /^Move / })).not.toBeInTheDocument();
-  });
 });

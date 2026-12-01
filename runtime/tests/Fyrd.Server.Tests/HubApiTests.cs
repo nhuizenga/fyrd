@@ -44,194 +44,26 @@ public class HubApiTests
         Assert.False(body.GetProperty("signedOut").GetBoolean());
         Assert.Equal(JsonValueKind.Null, body.GetProperty("lastError").ValueKind);
         Assert.Equal(JsonValueKind.Null, body.GetProperty("lastPollAt").ValueKind);
-        Assert.Equal(JsonValueKind.Null, body.GetProperty("controller").ValueKind);
+        Assert.False(body.TryGetProperty("controller", out _));
+        Assert.Equal(0, body.GetProperty("launches").GetArrayLength());
     }
 
-    private static async Task<HttpResponseMessage> Adopt(FyrdFactory f, HttpClient c, string id = "session_ctl1")
+    /// <summary>Registers <paramref name="id"/> as a controller Fyrd launched (live in the fake cloud).</summary>
+    private static Task CreateController(FyrdFactory f, HttpClient c, string id = "session_ctl1")
     {
         f.Cloud.SetSession(Core.Tests.FakeCloudSessions.Session(id));
-        return await c.PostAsJsonAsync("/api/hub/controller/adopt", new { sessionId = id });
+        f.Services.GetRequiredService<ControllerRegistry>()
+            .Upsert(new ControllerEntry(id, "controller-2612011430", "do it", DateTimeOffset.UtcNow));
+        return Task.CompletedTask;
     }
 
     [Fact]
-    public async Task State_WithController_ShowsIdAndUrl()
+    public async Task Adopt_EndpointRemoved_404()
     {
         using var f = new FyrdFactory();
-        var c = f.CreateClient();
-        await Adopt(f, c);
-        f.Services.GetRequiredService<HubState>().Publish([View("session_ctl1")], []);
-        var ctl = (await ReadJson(await c.GetAsync("/api/hub/state"))).GetProperty("controller");
-        Assert.Equal("session_ctl1", ctl.GetProperty("sessionId").GetString());
-        Assert.Equal("https://claude.ai/code/session_ctl1", ctl.GetProperty("url").GetString());
-    }
-
-    [Fact]
-    public async Task State_StoredControllerNotLive_ControllerNull()
-    {
-        using var f = new FyrdFactory();
-        var c = f.CreateClient();
-        await Adopt(f, c);
-        // A poll after the adoption did not list the stored Controller (archived elsewhere): no dead link.
-        var state = f.Services.GetRequiredService<HubState>();
-        state.Publish([View()], []);
-        state.LastPollAt = DateTimeOffset.UtcNow.AddMinutes(1);
-        var body = await ReadJson(await c.GetAsync("/api/hub/state"));
-        Assert.Equal(JsonValueKind.Null, body.GetProperty("controller").ValueKind);
-    }
-
-    [Fact]
-    public async Task State_JustAdopted_ShowsControllerBeforeAnyPoll()
-    {
-        using var f = new FyrdFactory();
-        var c = f.CreateClient();
-        await Adopt(f, c);
-        var ctl = (await ReadJson(await c.GetAsync("/api/hub/state"))).GetProperty("controller");
-        Assert.Equal("session_ctl1", ctl.GetProperty("sessionId").GetString());
-    }
-
-    [Fact]
-    public async Task State_AdoptedAfterLastPoll_ShowsController()
-    {
-        using var f = new FyrdFactory();
-        var state = f.Services.GetRequiredService<HubState>();
-        state.Publish([View()], []);
-        state.LastPollAt = DateTimeOffset.UtcNow.AddMinutes(-1);
-        var c = f.CreateClient();
-        await Adopt(f, c);
-        var ctl = (await ReadJson(await c.GetAsync("/api/hub/state"))).GetProperty("controller");
-        Assert.Equal("session_ctl1", ctl.GetProperty("sessionId").GetString());
-    }
-
-    [Fact]
-    public async Task Adopt_RequestsAnImmediatePoll()
-    {
-        using var f = new FyrdFactory();
-        var state = f.Services.GetRequiredService<HubState>();
-        Assert.False(state.PollRequested.IsCompleted);
-        await Adopt(f, f.CreateClient());
-        Assert.True(state.PollRequested.IsCompleted);
-    }
-
-    [Fact]
-    public async Task Adopt_FyrdPeasant_400()
-    {
-        using var f = new FyrdFactory();
-        f.Cloud.SetSession(Core.Tests.FakeCloudSessions.Session("session_p1", tags: ["fyrd-hub", "fyrd-role-builder"]));
-        var r = await f.CreateClient().PostAsJsonAsync("/api/hub/controller/adopt", new { sessionId = "session_p1" });
-        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
-        Assert.Equal("That's a Fyrd peasant session. Create a fresh session on claude.ai and paste its id.",
-            (await ReadJson(r)).GetProperty("detail").GetString());
-        Assert.Empty(f.Owner.Sent);
-    }
-
-    [Fact]
-    public async Task Adopt_Ok_SendsPromptAndReturnsInfo()
-    {
-        using var f = new FyrdFactory();
-        SetEnvironment(f);
-        var r = await Adopt(f, f.CreateClient());
-        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
-        var body = await ReadJson(r);
-        Assert.Equal("session_ctl1", body.GetProperty("sessionId").GetString());
-        Assert.Equal("https://claude.ai/code/session_ctl1", body.GetProperty("url").GetString());
-        var sent = Assert.Single(f.Owner.Sent);
-        Assert.Equal("session_ctl1", sent.SessionId);
-        Assert.StartsWith("You are the Fyrd Controller.", sent.Text);
-        Assert.Contains("environment_id: env_test1", sent.Text);
-        Assert.Empty(f.Cloud.Created);
-        Assert.Equal("session_ctl1", f.Services.GetRequiredService<ControllerManager>().CurrentId);
-    }
-
-    [Theory]
-    [InlineData("not-a-session")]
-    [InlineData("")]
-    public async Task Adopt_BadId_400(string id)
-    {
-        using var f = new FyrdFactory();
-        var r = await f.CreateClient().PostAsJsonAsync("/api/hub/controller/adopt", new { sessionId = id });
-        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
-        Assert.Contains("session_", (await ReadJson(r)).GetProperty("detail").GetString());
-        Assert.Empty(f.Owner.Sent);
-    }
-
-    [Fact]
-    public async Task Adopt_NoBody_400()
-    {
-        using var f = new FyrdFactory();
-        var r = await f.CreateClient().PostAsync("/api/hub/controller/adopt",
-            new StringContent("", System.Text.Encoding.UTF8, "application/json"));
-        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
-    }
-
-    [Fact]
-    public async Task Adopt_Unavailable_400()
-    {
-        using var f = new FyrdFactory();
-        f.Cloud.SetSession(Core.Tests.FakeCloudSessions.Session("session_gone", "archived"));
-        var r = await f.CreateClient().PostAsJsonAsync("/api/hub/controller/adopt", new { sessionId = "session_gone" });
-        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
-        Assert.Equal("That session isn't available. Create a new one on claude.ai and paste its id.",
-            (await ReadJson(r)).GetProperty("detail").GetString());
-    }
-
-    [Fact]
-    public async Task Adopt_PersonaMissing_400()
-    {
-        using var f = new FyrdFactory();
-        var c = f.CreateClient();
-        await c.GetAsync("/api/hub/personas"); // seeds
-        File.WriteAllText(Path.Combine(f.Home.Paths.HubPersonasDir, "controller.json"), "{ not json");
-        var r = await Adopt(f, c);
-        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
-        Assert.Equal("The Controller persona is missing.", (await ReadJson(r)).GetProperty("detail").GetString());
-    }
-
-    [Fact]
-    public async Task Controller_Find_Live_200()
-    {
-        using var f = new FyrdFactory();
-        var c = f.CreateClient();
-        await Adopt(f, c);
-        var r = await c.PostAsync("/api/hub/controller", null);
-        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
-        Assert.Equal("session_ctl1", (await ReadJson(r)).GetProperty("sessionId").GetString());
-        Assert.Empty(f.Cloud.Created);
-    }
-
-    [Fact]
-    public async Task Controller_Find_None_404()
-    {
-        using var f = new FyrdFactory();
-        var r = await f.CreateClient().PostAsync("/api/hub/controller", null);
+        var r = await f.CreateClient().PostAsJsonAsync("/api/hub/controller/adopt", new { sessionId = "session_ctl1" });
         Assert.Equal(HttpStatusCode.NotFound, r.StatusCode);
-        Assert.Equal("No Controller yet. Create a session on claude.ai and adopt it.",
-            (await ReadJson(r)).GetProperty("detail").GetString());
-        Assert.Empty(f.Cloud.Created);
-    }
-
-    [Fact]
-    public async Task Controller_Find_Archived_404AndCleared()
-    {
-        using var f = new FyrdFactory();
-        var c = f.CreateClient();
-        await Adopt(f, c);
-        f.Cloud.SetSession(Core.Tests.FakeCloudSessions.Session("session_ctl1", "archived"));
-        var r = await c.PostAsync("/api/hub/controller", null);
-        Assert.Equal(HttpStatusCode.NotFound, r.StatusCode);
-        Assert.Null(f.Services.GetRequiredService<ControllerManager>().CurrentId);
-    }
-
-    [Fact]
-    public async Task Controller_Retire_ArchivesAndClears_204()
-    {
-        using var f = new FyrdFactory();
-        var c = f.CreateClient();
-        await Adopt(f, c);
-        var r = await c.PostAsync("/api/hub/controller/retire", null);
-        Assert.Equal(HttpStatusCode.NoContent, r.StatusCode);
-        Assert.Equal(["session_ctl1"], f.Cloud.Archived);
-        Assert.Null(f.Services.GetRequiredService<ControllerManager>().CurrentId);
-        Assert.Empty(f.Cloud.Created);
+        Assert.Empty(f.Owner.Sent);
     }
 
     [Fact]
@@ -261,6 +93,76 @@ public class HubApiTests
         Assert.Equal(HttpStatusCode.NoContent, r.StatusCode);
         // The owner's own CLI sends composer turns, so the session reads them as the owner's, not a peer's.
         Assert.Equal((SessionId, "hello"), Assert.Single(f.Owner.Sent));
+    }
+
+    private static HubNotification Notification(string sessionId = SessionId) =>
+        new($"{sessionId}:r1", sessionId, "builder-abc", "Which handle owns titan-lens?", "Still open: who owns it?",
+            DateTimeOffset.UnixEpoch);
+
+    [Fact]
+    public async Task State_ListsNotifications()
+    {
+        using var f = new FyrdFactory();
+        Seed(f);
+        f.Services.GetRequiredService<HubState>().PublishNotifications([Notification()]);
+
+        var n = (await ReadJson(await f.CreateClient().GetAsync("/api/hub/state"))).GetProperty("notifications")[0];
+
+        Assert.Equal($"{SessionId}:r1", n.GetProperty("id").GetString());
+        Assert.Equal("Which handle owns titan-lens?", n.GetProperty("headline").GetString());
+        Assert.Equal("Still open: who owns it?", n.GetProperty("text").GetString());
+    }
+
+    [Fact]
+    public async Task DismissNotification_RemovesAndRemembers()
+    {
+        using var f = new FyrdFactory();
+        Seed(f);
+        var state = f.Services.GetRequiredService<HubState>();
+        state.PublishNotifications([Notification()]);
+
+        var r = await f.CreateClient().PostAsync($"/api/hub/notifications/{Uri.EscapeDataString($"{SessionId}:r1")}/dismiss", null);
+
+        Assert.Equal(HttpStatusCode.NoContent, r.StatusCode);
+        Assert.Empty(state.Notifications);
+        Assert.True(f.Services.GetRequiredService<NotificationDismissals>().Contains($"{SessionId}:r1"));
+    }
+
+    [Fact]
+    public async Task DismissNotification_NotShowing_404()
+    {
+        using var f = new FyrdFactory();
+        var r = await f.CreateClient().PostAsync("/api/hub/notifications/nope/dismiss", null);
+        Assert.Equal(HttpStatusCode.NotFound, r.StatusCode);
+    }
+
+    [Fact]
+    public async Task Message_ClearsThatSessionsNotification()
+    {
+        using var f = new FyrdFactory();
+        Seed(f);
+        var state = f.Services.GetRequiredService<HubState>();
+        state.PublishNotifications([Notification(), Notification("session_other")]);
+
+        var r = await f.CreateClient().PostAsJsonAsync($"/api/hub/sessions/{SessionId}/message", new { text = "@servicetitan/lens" });
+
+        Assert.Equal(HttpStatusCode.NoContent, r.StatusCode);
+        Assert.Equal(["session_other:r1"], state.Notifications.Select(n => n.Id));
+        Assert.True(f.Services.GetRequiredService<NotificationDismissals>().Contains($"{SessionId}:r1"));
+    }
+
+    [Fact]
+    public async Task Message_SendFails_KeepsNotification()
+    {
+        using var f = new FyrdFactory();
+        Seed(f);
+        var state = f.Services.GetRequiredService<HubState>();
+        state.PublishNotifications([Notification()]);
+        f.Owner.Fail = new OwnerMessageException("nope");
+
+        await f.CreateClient().PostAsJsonAsync($"/api/hub/sessions/{SessionId}/message", new { text = "hi" });
+
+        Assert.Single(state.Notifications);
     }
 
     [Fact]
@@ -318,6 +220,206 @@ public class HubApiTests
         var r = await f.CreateClient().PostAsync($"/api/hub/sessions/{SessionId}/archive", null);
         Assert.Equal(HttpStatusCode.NoContent, r.StatusCode);
         Assert.Equal([SessionId], f.Cloud.Archived);
+    }
+
+    private static HubSessionView Controller(string id) =>
+        new(id, "controller-2612011430", "controller", "idle", null, null, null, null, ["fyrd-hub", "fyrd-role-controller"]);
+
+    private static HubSessionView ChildView(string id, string? parent, string role = "builder", bool standing = false) =>
+        new(id, id, role, "idle", null, null, null, null,
+            ["fyrd-hub", "fyrd-role-" + role, "fyrd-parent-" + (parent ?? "none")]) { ParentId = parent, Standing = standing };
+
+    [Fact]
+    public async Task Archive_Controller_ArchivesItThenItsChildren()
+    {
+        using var f = new FyrdFactory();
+        var state = f.Services.GetRequiredService<HubState>();
+        state.Publish([Controller("session_c1"), ChildView("session_b1", "session_c1"), ChildView("session_r1", "session_c1", "reviewer"),
+            Controller("session_c2"), ChildView("session_b2", "session_c2"), ChildView("session_t", null, "tuner", standing: true)], []);
+
+        var r = await f.CreateClient().PostAsync("/api/hub/sessions/session_c1/archive", null);
+
+        Assert.Equal(HttpStatusCode.NoContent, r.StatusCode);
+        Assert.Equal(["session_c1", "session_b1", "session_r1"], f.Cloud.Archived);
+        Assert.True(state.PollRequested.IsCompleted);
+    }
+
+    [Fact]
+    public async Task Archive_Controller_PollDropsItMidRequest_StillArchivesItsChildren()
+    {
+        using var f = new FyrdFactory();
+        var state = f.Services.GetRequiredService<HubState>();
+        state.Publish([Controller("session_c1"), ChildView("session_b1", "session_c1")], []);
+        // A poll lands while the request runs: the controller and its child are gone from the listing.
+        f.Cloud.OnArchive = id => { if (id == "session_c1") state.Publish([], []); };
+
+        var r = await f.CreateClient().PostAsync("/api/hub/sessions/session_c1/archive", null);
+
+        Assert.Equal(HttpStatusCode.NoContent, r.StatusCode);
+        Assert.Equal(["session_c1", "session_b1"], f.Cloud.Archived);
+    }
+
+    [Fact]
+    public async Task Archive_Controller_ChildArchiveFails_Still204()
+    {
+        using var f = new FyrdFactory();
+        f.Services.GetRequiredService<HubState>().Publish(
+            [Controller("session_c1"), ChildView("session_b1", "session_c1"), ChildView("session_b2", "session_c1")], []);
+        f.Cloud.OnArchive = id => { if (id == "session_b1") throw new CloudSessionApiException(500, "busy"); };
+
+        var r = await f.CreateClient().PostAsync("/api/hub/sessions/session_c1/archive", null);
+
+        Assert.Equal(HttpStatusCode.NoContent, r.StatusCode);
+        Assert.Equal(["session_c1", "session_b2"], f.Cloud.Archived);
+    }
+
+    [Fact]
+    public async Task Archive_Child_ArchivesOnlyIt()
+    {
+        using var f = new FyrdFactory();
+        f.Services.GetRequiredService<HubState>().Publish(
+            [Controller("session_c1"), ChildView("session_b1", "session_c1"), ChildView("session_b2", "session_c1")], []);
+        Assert.Equal(HttpStatusCode.NoContent, (await f.CreateClient().PostAsync("/api/hub/sessions/session_b1/archive", null)).StatusCode);
+        Assert.Equal(["session_b1"], f.Cloud.Archived);
+    }
+
+    [Fact]
+    public async Task Controllers_Post_Returns202WithPendingIdAndName()
+    {
+        using var f = new FyrdFactory();
+        SetEnvironment(f);
+        var controllers = f.Services.GetRequiredService<ControllerManager>();
+        f.Owner.CreatedIds.Enqueue("session_new1");
+
+        var r = await f.CreateClient().PostAsJsonAsync("/api/hub/controllers",
+            new { model = "claude-sonnet-5-5", instructions = "fix dbt lint\nall of it" });
+        await controllers.WhenIdle();
+
+        Assert.Equal(HttpStatusCode.Accepted, r.StatusCode);
+        var body = await ReadJson(r);
+        Assert.StartsWith("launch_", body.GetProperty("pendingId").GetString());
+        Assert.Matches("^controller-[0-9]{10}$", body.GetProperty("name").GetString());
+        var created = Assert.Single(f.Owner.Created);
+        Assert.Equal(new CreateOptions("claude-sonnet-5-5", body.GetProperty("name").GetString(), "auto"), created.Options);
+        var sent = Assert.Single(f.Owner.Sent);
+        Assert.Equal("session_new1", sent.SessionId);
+        Assert.StartsWith("You are a Fyrd Controller.", sent.Text);
+        Assert.Contains("environment_id: env_test1", sent.Text);
+        Assert.EndsWith("<owner-instructions>\nfix dbt lint\nall of it\n</owner-instructions>", sent.Text);
+        var entry = f.Services.GetRequiredService<ControllerRegistry>().Get("session_new1")!;
+        Assert.Equal("fix dbt lint", entry.Summary);
+        Assert.True(entry.Delivered);
+        Assert.Empty(f.Cloud.Created);
+    }
+
+    [Fact]
+    public async Task Controllers_TwoPostsConcurrently_BothAccepted_No409()
+    {
+        using var f = new FyrdFactory();
+        var controllers = f.Services.GetRequiredService<ControllerManager>();
+        f.Owner.HoldCreate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Owner.CreatedIds.Enqueue("session_a1");
+        f.Owner.CreatedIds.Enqueue("session_b1");
+        var c = f.CreateClient();
+
+        var a = await c.PostAsJsonAsync("/api/hub/controllers", new { model = "claude-sonnet-5-5", instructions = "one" });
+        var b = await c.PostAsJsonAsync("/api/hub/controllers", new { model = "claude-opus-5-5", instructions = "two" });
+
+        Assert.Equal(HttpStatusCode.Accepted, a.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, b.StatusCode);
+        Assert.NotEqual((await ReadJson(a)).GetProperty("name").GetString(), (await ReadJson(b)).GetProperty("name").GetString());
+        var launches = (await ReadJson(await c.GetAsync("/api/hub/state"))).GetProperty("launches");
+        Assert.Equal(2, launches.GetArrayLength());
+        Assert.All(launches.EnumerateArray(), l => Assert.Equal(JsonValueKind.Null, l.GetProperty("sessionId").ValueKind));
+        f.Owner.HoldCreate.SetResult();
+        await controllers.WhenIdle();
+        Assert.Equal(2, f.Owner.Sent.Count);
+    }
+
+    [Fact]
+    public async Task Controllers_Post_AtCap_409WithCountText()
+    {
+        using var f = new FyrdFactory();
+        f.Services.GetRequiredService<HubState>().Publish(
+            Enumerable.Range(0, 20).Select(i => View($"session_s{i}")).ToList(), []);
+        var r = await f.CreateClient().PostAsJsonAsync("/api/hub/controllers", new { model = "claude-sonnet-5-5", instructions = "x" });
+        Assert.Equal(HttpStatusCode.Conflict, r.StatusCode);
+        Assert.Equal("20/20 sessions live", (await ReadJson(r)).GetProperty("detail").GetString());
+        Assert.Empty(f.Owner.Created);
+    }
+
+    [Theory]
+    [InlineData("""{"instructions":"x"}""")]
+    [InlineData("""{"model":"claude-sonnet-5-5","instructions":"  "}""")]
+    [InlineData("""{"model":"claude-sonnet-5-5"}""")]
+    [InlineData("""{"model":"-x","instructions":"x"}""")]
+    [InlineData("null")]
+    public async Task Controllers_Post_BadBody_400(string json)
+    {
+        using var f = new FyrdFactory();
+        var r = await f.CreateClient().PostAsync("/api/hub/controllers",
+            new StringContent(json, System.Text.Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        Assert.Empty(f.Owner.Created);
+    }
+
+    [Fact]
+    public async Task State_HasLaunches_NoControllerField()
+    {
+        using var f = new FyrdFactory();
+        f.Owner.FailCreate = new OwnerMessageException("claude didn't create a session: nope");
+        var controllers = f.Services.GetRequiredService<ControllerManager>();
+        var c = f.CreateClient();
+        await c.PostAsJsonAsync("/api/hub/controllers", new { model = "claude-sonnet-5-5", instructions = "fix it\nmore" });
+        await controllers.WhenIdle();
+
+        var body = await ReadJson(await c.GetAsync("/api/hub/state"));
+
+        Assert.False(body.TryGetProperty("controller", out _));
+        var l = Assert.Single(body.GetProperty("launches").EnumerateArray());
+        Assert.StartsWith("launch_", l.GetProperty("pendingId").GetString());
+        Assert.Equal("fix it", l.GetProperty("summary").GetString());
+        Assert.Equal("claude-sonnet-5-5", l.GetProperty("model").GetString());
+        Assert.Contains("nope", l.GetProperty("error").GetString());
+        Assert.Equal(JsonValueKind.Null, l.GetProperty("sessionId").ValueKind);
+        Assert.True(l.TryGetProperty("startedAt", out _));
+        Assert.True(l.TryGetProperty("name", out _));
+    }
+
+    [Fact]
+    public async Task Launch_Dismiss_204ThenGoneFromState()
+    {
+        using var f = new FyrdFactory();
+        f.Owner.FailCreate = new OwnerMessageException("nope");
+        var controllers = f.Services.GetRequiredService<ControllerManager>();
+        var c = f.CreateClient();
+        var id = (await ReadJson(await c.PostAsJsonAsync("/api/hub/controllers", new { model = "claude-sonnet-5-5", instructions = "x" })))
+            .GetProperty("pendingId").GetString();
+        await controllers.WhenIdle();
+
+        Assert.Equal(HttpStatusCode.NoContent, (await c.PostAsync($"/api/hub/controllers/launches/{id}/dismiss", null)).StatusCode);
+        Assert.Equal(0, (await ReadJson(await c.GetAsync("/api/hub/state"))).GetProperty("launches").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Launch_Dismiss_Unknown_404()
+    {
+        using var f = new FyrdFactory();
+        var r = await f.CreateClient().PostAsync("/api/hub/controllers/launches/launch_nope/dismiss", null);
+        Assert.Equal(HttpStatusCode.NotFound, r.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("/api/hub/controller")]
+    [InlineData("/api/hub/controller/create")]
+    [InlineData("/api/hub/controller/retire")]
+    public async Task OldControllerRoutes_Gone(string route)
+    {
+        using var f = new FyrdFactory();
+        var r = await f.CreateClient().PostAsync(route, null);
+        Assert.Equal(HttpStatusCode.NotFound, r.StatusCode);
+        Assert.Empty(f.Owner.Created);
+        Assert.Empty(f.Cloud.Archived);
     }
 
     [Fact]
@@ -690,6 +792,127 @@ public class HubApiTests
     }
 
     [Fact]
+    public async Task PrActions_AcceptAMixedCaseUrl_ForTheSessionsLowerCasePr()
+    {
+        // The hub keeps PR URLs in lower case; a request may spell owner and repo as GitHub names them.
+        const string Spelled = "https://github.com/ACME/Widgets/pull/12";
+        using var f = new FyrdFactory();
+        SeedWithPr(f, draft: true);
+
+        var ready = await f.CreateClient().PostAsJsonAsync($"/api/hub/sessions/{SessionId}/pull-requests/ready", new { url = Spelled });
+        Assert.Equal(HttpStatusCode.NoContent, ready.StatusCode);
+        Assert.Equal([Pr], f.GitHub.Readied);
+
+        f.GitHub.Statuses[Pr] = f.GitHub.Statuses[Pr] with { Draft = false };
+        var merge = await f.CreateClient().PostAsJsonAsync($"/api/hub/sessions/{SessionId}/pull-requests/merge", new { url = Spelled });
+        Assert.Equal(HttpStatusCode.NoContent, merge.StatusCode);
+        Assert.Equal([Pr], f.GitHub.Merged);
+    }
+
+    [Fact]
+    public async Task MergeStack_AcceptsAMixedCaseUrl_ForTheSessionsLowerCasePr()
+    {
+        using var f = new FyrdFactory();
+        SeedChain(f, Open(Pr11, 11, "a", "main"), Open(Pr, 12, "b", "a"));
+
+        var r = await MergeStack(f, "https://github.com/Acme/WIDGETS/pull/12");
+
+        Assert.Equal(HttpStatusCode.Accepted, r.StatusCode);
+        var jobId = (await ReadJson(r)).GetProperty("jobId").GetString()!;
+        await f.Services.GetRequiredService<StackMergeJobs>().Completion(jobId)!.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal([Pr, Pr11], f.GitHub.Merged);
+    }
+
+    private const string ForeignPr = "https://github.com/other/private/pull/5";
+    private const string MissingPr = "https://github.com/acme/widgets/pull/404";
+
+    /// <summary>The session's PRs: the given stack plus extra URLs (cached ones, say) that GitHub fails to read.</summary>
+    private static void SeedChainWithUnreadable(FyrdFactory f, Dictionary<string, GitHubException> unreadable, params PullRequestStatus[] prs)
+    {
+        f.Services.GetRequiredService<HubState>().Publish(
+            [View() with { PullRequests = [.. prs.Select(p => p.Url), .. unreadable.Keys] }], []);
+        foreach (var p in prs) f.GitHub.Statuses[p.Url] = p;
+        f.GitHub.OnGet = u => { if (unreadable.TryGetValue(u, out var e)) throw e; };
+    }
+
+    [Fact]
+    public async Task MergeStack_AnUnreadablePrInAnotherRepo_OrOneThatDoesNotExist_DoesNotBlockTheStack()
+    {
+        using var f = new FyrdFactory();
+        SeedChainWithUnreadable(f, new()
+            {
+                [ForeignPr] = new GitHubException("GitHub token lacks access to other/private."),
+                [MissingPr] = new GitHubPullRequestNotFoundException(MissingPr),
+            },
+            Open(Pr11, 11, "a", "main"), Open(Pr, 12, "b", "a"));
+
+        var r = await MergeStack(f, Pr);
+
+        Assert.Equal(HttpStatusCode.Accepted, r.StatusCode);
+        var jobId = (await ReadJson(r)).GetProperty("jobId").GetString()!;
+        await f.Services.GetRequiredService<StackMergeJobs>().Completion(jobId)!.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Equal([Pr, Pr11], f.GitHub.Merged);
+    }
+
+    [Fact]
+    public async Task MergeStack_APrInTheSameRepoThatFailsToRead_502_NothingMerged()
+    {
+        // It may be part of the stack (here it is the top), so merging the rest could split it.
+        using var f = new FyrdFactory();
+        SeedChainWithUnreadable(f, new() { [Pr13] = new GitHubException("GitHub answered 502 for acme/widgets.") },
+            Open(Pr11, 11, "a", "main"), Open(Pr, 12, "b", "a"));
+
+        var r = await MergeStack(f, Pr11);
+
+        Assert.Equal(HttpStatusCode.BadGateway, r.StatusCode);
+        Assert.Empty(f.Services.GetRequiredService<StackMergeJobs>().Snapshot());
+        Assert.Empty(f.GitHub.Merged);
+    }
+
+    [Fact]
+    public async Task MergeStack_TheRequestedPrDoesNotExist_502()
+    {
+        using var f = new FyrdFactory();
+        SeedChainWithUnreadable(f, new() { [MissingPr] = new GitHubPullRequestNotFoundException(MissingPr) },
+            Open(Pr11, 11, "a", "main"), Open(Pr, 12, "b", "a"));
+
+        var r = await MergeStack(f, MissingPr);
+
+        Assert.Equal(HttpStatusCode.BadGateway, r.StatusCode);
+        Assert.Empty(f.GitHub.Merged);
+    }
+
+    [Fact]
+    public async Task PullRequests_AnUnreadableCachedPr_IsListedWithItsError_TheOthersStillRead()
+    {
+        using var f = new FyrdFactory();
+        SeedChainWithUnreadable(f, new() { [ForeignPr] = new GitHubException("GitHub token lacks access to other/private.") },
+            Open(Pr11, 11, "a", "main"), Open(Pr, 12, "b", "a"));
+
+        var r = await f.CreateClient().GetAsync($"/api/hub/sessions/{SessionId}/pull-requests");
+
+        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        var list = (await ReadJson(r)).EnumerateArray().ToList();
+        Assert.Equal(3, list.Count);
+        var foreign = list.Single(p => p.GetProperty("url").GetString() == ForeignPr);
+        Assert.Equal("GitHub token lacks access to other/private.", foreign.GetProperty("error").GetString());
+        Assert.Equal("open", list.Single(p => p.GetProperty("url").GetString() == Pr).GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task Ready_OnAReadablePr_IsNotBlockedByAnUnreadableCachedOne()
+    {
+        using var f = new FyrdFactory();
+        var draft = Open(Pr, 12, "b", "main") with { Draft = true };
+        SeedChainWithUnreadable(f, new() { [ForeignPr] = new GitHubException("GitHub token lacks access to other/private.") }, draft);
+
+        var r = await f.CreateClient().PostAsJsonAsync($"/api/hub/sessions/{SessionId}/pull-requests/ready", new { url = Pr });
+
+        Assert.Equal(HttpStatusCode.NoContent, r.StatusCode);
+        Assert.Equal([Pr], f.GitHub.Readied);
+    }
+
+    [Fact]
     public async Task MergeStack_CancelOfAnUnknownJob_404()
     {
         using var f = new FyrdFactory();
@@ -824,47 +1047,50 @@ public class HubApiTests
     }
 
     [Fact]
-    public async Task Persona_DeleteController_409()
-    {
-        using var f = new FyrdFactory();
-        var r = await f.CreateClient().DeleteAsync("/api/hub/personas/controller");
-        Assert.Equal(HttpStatusCode.Conflict, r.StatusCode);
-    }
-
-    [Fact]
-    public async Task Persona_Reset_RestoresSeed_AndUnknownIs404()
+    public async Task Persona_PutModel_KeepsTheRepoText_AndResetRestoresTheDefault()
     {
         using var f = new FyrdFactory();
         var c = f.CreateClient();
-        var seed = (await ReadJson(await c.GetAsync("/api/hub/personas/builder"))).GetProperty("definition").GetString();
-        await c.PutAsJsonAsync("/api/hub/personas/builder",
-            new { id = "builder", name = "Builder", model = "claude-sonnet-5-5", definition = "Mine", locked = false });
-        Assert.Equal("Mine", (await ReadJson(await c.GetAsync("/api/hub/personas/builder"))).GetProperty("definition").GetString());
+        var seed = await ReadJson(await c.GetAsync("/api/hub/personas/builder"));
+        var defaultModel = seed.GetProperty("defaultModel").GetString()!;
+        Assert.Equal(defaultModel, seed.GetProperty("model").GetString());
+        var other = defaultModel == "claude-opus-5-5" ? "claude-haiku-5-5" : "claude-opus-5-5";
+
+        // A definition or name in the body is ignored: only the model changes.
+        var put = await c.PutAsJsonAsync("/api/hub/personas/builder", new { model = other, name = "Smith", definition = "Mine" });
+        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
+        var got = await ReadJson(await c.GetAsync("/api/hub/personas/builder"));
+        Assert.Equal(other, got.GetProperty("model").GetString());
+        Assert.Equal(seed.GetProperty("name").GetString(), got.GetProperty("name").GetString());
+        Assert.Equal(seed.GetProperty("definition").GetString(), got.GetProperty("definition").GetString());
+
         var reset = await c.PostAsync("/api/hub/personas/builder/reset", null);
         Assert.Equal(HttpStatusCode.OK, reset.StatusCode);
-        var body = await ReadJson(reset);
-        Assert.Equal(seed, body.GetProperty("definition").GetString());
-        Assert.False(body.GetProperty("updateAvailable").GetBoolean());
+        Assert.Equal(defaultModel, (await ReadJson(reset)).GetProperty("model").GetString());
         Assert.Equal(HttpStatusCode.NotFound, (await c.PostAsync("/api/hub/personas/nope/reset", null)).StatusCode);
     }
 
     [Fact]
-    public async Task Persona_PutGetDelete()
+    public async Task Persona_PutModel_Rejects()
     {
         using var f = new FyrdFactory();
         var c = f.CreateClient();
-        var put = await c.PutAsJsonAsync("/api/hub/personas/scout",
-            new { id = "", name = "Scout", model = "claude-haiku-5-5", definition = "Look around.", locked = false });
-        Assert.Equal(HttpStatusCode.OK, put.StatusCode);
-        Assert.Equal("scout", (await ReadJson(put)).GetProperty("id").GetString());
-        var got = await ReadJson(await c.GetAsync("/api/hub/personas/scout"));
-        Assert.Equal("Scout", got.GetProperty("name").GetString());
-        Assert.Contains((await ReadJson(await c.GetAsync("/api/hub/personas"))).EnumerateArray(),
-            p => p.GetProperty("id").GetString() == "scout");
-        Assert.Equal(HttpStatusCode.NoContent, (await c.DeleteAsync("/api/hub/personas/scout")).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await c.GetAsync("/api/hub/personas/scout")).StatusCode);
-        Assert.Equal(HttpStatusCode.NotFound, (await c.DeleteAsync("/api/hub/personas/scout")).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await c.DeleteAsync("/api/hub/personas/Bad_Id")).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await c.PutAsJsonAsync("/api/hub/personas/builder", new { model = "gpt-4" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await c.PutAsJsonAsync("/api/hub/personas/builder", new { })).StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, (await c.PutAsJsonAsync("/api/hub/personas/scout", new { model = "claude-opus-5-5" })).StatusCode);
+        Assert.Equal(HttpStatusCode.BadRequest, (await c.PutAsJsonAsync("/api/hub/personas/Bad_Id", new { model = "claude-opus-5-5" })).StatusCode);
+    }
+
+    [Fact]
+    public async Task Persona_AddAndDelete_AreGone()
+    {
+        using var f = new FyrdFactory();
+        var c = f.CreateClient();
+        var add = await c.PutAsJsonAsync("/api/hub/personas", new { name = "Scout", model = "claude-haiku-5-5", definition = "Look." });
+        Assert.False(add.IsSuccessStatusCode);
+        var del = await c.DeleteAsync("/api/hub/personas/builder");
+        Assert.False(del.IsSuccessStatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await c.GetAsync("/api/hub/personas/builder")).StatusCode);
     }
 
     [Fact]
@@ -1399,8 +1625,9 @@ public class HubApiTests
     public async Task MessageAndResume_Controller_UnblockedUnderFyrdBlock()
     {
         using var f = new FyrdFactory();
-        SeedCost(f, Cost(80, exempt: true), "session_ctl1"); // the guard never blocks the Controller
         var c = f.CreateClient();
+        await CreateController(f, c);
+        SeedCost(f, Cost(80, exempt: true), "session_ctl1"); // the guard never blocks a launched controller
         Assert.Equal(HttpStatusCode.NoContent,
             (await c.PostAsJsonAsync("/api/hub/sessions/session_ctl1/message", new { text = "hi" })).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await c.PostAsync("/api/hub/sessions/session_ctl1/resume", null)).StatusCode);
@@ -1448,7 +1675,7 @@ public class HubApiTests
     public async Task Budget_Controller_409()
     {
         using var f = new FyrdFactory();
-        await Adopt(f, f.CreateClient());
+        await CreateController(f, f.CreateClient());
         SeedCost(f, Cost(60, exempt: true), "session_ctl1");
         var r = await f.CreateClient().PostAsJsonAsync("/api/hub/sessions/session_ctl1/budget", new { amountUsd = 25 });
         Assert.Equal(HttpStatusCode.Conflict, r.StatusCode);
@@ -1516,10 +1743,10 @@ public class HubApiTests
         using var f = new FyrdFactory();
         var store = f.Services.GetRequiredService<ConfigStore>();
         store.Save(store.Load() with { SessionDailyLimitUsd = 12, FyrdDailyLimitUsd = 340, TimeZone = "UTC" });
-        var r = await f.CreateClient().PutAsJsonAsync("/api/config", new { squadCap = 3 });
+        var r = await f.CreateClient().PutAsJsonAsync("/api/config", new { sessionCap = 3 });
         Assert.Equal(HttpStatusCode.OK, r.StatusCode);
         var saved = store.Load();
-        Assert.Equal(3, saved.SquadCap);
+        Assert.Equal(3, saved.SessionCap);
         Assert.Equal(12m, saved.SessionDailyLimitUsd);
         Assert.Equal(340m, saved.FyrdDailyLimitUsd);
         Assert.Equal("UTC", saved.TimeZone);
@@ -1530,7 +1757,7 @@ public class HubApiTests
     {
         using var f = new FyrdFactory();
         var r = await f.CreateClient().PutAsJsonAsync("/api/config",
-            new { squadCap = 4, sessionDailyLimitUsd = 20, fyrdDailyLimitUsd = 200, timeZone = "America/Los_Angeles" });
+            new { sessionDailyLimitUsd = 20, fyrdDailyLimitUsd = 200, timeZone = "America/Los_Angeles" });
         Assert.Equal(HttpStatusCode.OK, r.StatusCode);
         var saved = f.Services.GetRequiredService<ConfigStore>().Load();
         Assert.Equal(20m, saved.SessionDailyLimitUsd);

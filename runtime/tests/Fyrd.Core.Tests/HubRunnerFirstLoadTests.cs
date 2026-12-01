@@ -32,7 +32,7 @@ public sealed class HubRunnerFirstLoadTests(ITestOutputHelper output) : IDisposa
     private Rig Build(int sessions, int events, TimeSpan latency, IGitHub? gh = null, Func<int, string>? raw = null)
     {
         Directory.CreateDirectory(_seeds);
-        File.WriteAllText(Path.Combine(_seeds, "controller.md"), "---\nname: Controller\nmodel: m\nlocked: true\n---\nx");
+        PersonaSeedFile.Write(_seeds, "controller", "Controller", "m", true, "x");
         var cloud = new FakeCloudSessions { PageSize = PageSize };
         var list = Enumerable.Range(0, sessions).Select(i =>
             new CloudSession($"s{i}", $"t{i}", "idle", "connected", null, ["fyrd-hub"],
@@ -49,12 +49,14 @@ public sealed class HubRunnerFirstLoadTests(ITestOutputHelper output) : IDisposa
         var personas = new HubPersonas(_home.Paths, _seeds);
         var config = new ConfigStore(_home.Paths);
         config.Save(new FyrdConfig(EnvironmentId: "env_abc123"));
-        var controller = new ControllerManager(cloud, owner, personas, memory, config, _home.Paths);
+        var registry = new ControllerRegistry(_home.Paths);
+        var controller = new ControllerManager(owner, cloud, personas, memory, config, _home.Paths, registry);
         var ledger = new CostLedger(_home.Paths, config, time);
-        var guard = new CostGuard(ledger, config, cloud, owner, controller);
+        var guard = new CostGuard(ledger, config, cloud, owner, registry);
         var state = new HubState();
-        var runner = new HubRunner(cloud, memory, personas, controller, state, _home.Paths, time, ledger, guard,
-            new PendingMemory(_home.Paths, memory), owner, gh is null ? null : new OwnedPullRequests(gh, time));
+        var runner = new HubRunner(cloud, memory, personas, registry, controller, state, _home.Paths, time, ledger, guard,
+            new PendingMemory(_home.Paths, memory), owner, gh is null ? null : new OwnedPullRequests(gh, time),
+            prWait: Timeout.InfiniteTimeSpan);
         return new Rig(cloud, state, runner, list);
     }
 

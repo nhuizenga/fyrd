@@ -47,7 +47,7 @@ test.describe("Sessions", () => {
       page.getByText("Step 1:"),
       page.getByRole("button", { name: /^(?!Export|Archive|Rename).*builder-prime-sieve/ }).locator(".session-row-title"),
       page.getByLabel("Message this session"),
-      page.getByRole("button", { name: "Send" }),
+      page.getByRole("button", { name: "Send", exact: true }),
     ]) {
       expect(await fontOf(l)).toContain("Nunito Sans");
     }
@@ -111,32 +111,35 @@ test.describe("Sessions", () => {
     expect((await download).suggestedFilename()).toMatch(/\.jsonl$/);
   });
 
-  test("list: Controller, its controls, search, then others with status icons; rows highlight on hover", async ({ page }) => {
+  test("list: new-controller form, search, then controllers with their children; rows highlight on hover", async ({ page }) => {
     await page.goto("/#/sessions");
     const list = page.getByRole("complementary", { name: "Session list" });
     const y = async (l: Locator) => (await box(l)).y;
-    const ctl = list.getByRole("button", { name: /^(?!Export|Archive|Rename).*Controller role/ });
-    const open = list.getByRole("button", { name: "Open Controller" });
+    const x = async (l: Locator) => (await box(l)).x;
+    const form = list.getByRole("form", { name: "New controller" });
+    const ctl = list.getByRole("button", { name: /^(?!Export|Archive|Rename|Collapse|Expand|Send).*Controller role/ });
+    const archive = list.getByRole("button", { name: "Archive Controller role" });
     const search = list.getByLabel("Search sessions");
     const first = list.getByRole("button", { name: /^(?!Export|Archive|Rename).*builder-prime-sieve/ });
-    // Open/Replace are icons just above the Controller's row, right-aligned; they appear after a deliberate hover.
-    await expect(open).toBeHidden();
+    // The form is at the very top, then the search, then the controller with its summary and its children indented.
+    expect(await y(form)).toBeLessThan(await y(search));
+    expect(await y(search)).toBeLessThan(await y(ctl));
+    await expect(ctl).toContainText("Ship the prime sieve");
+    expect(await x(first)).toBeGreaterThan((await x(ctl)) + 8);
+    // The controller's actions are icons just above its row, right-aligned; they appear after a deliberate hover.
+    await expect(archive).toBeHidden();
     await ctl.hover();
-    await expect(open).toBeVisible();
-    const replace = list.getByRole("button", { name: "Replace Controller" });
-    for (const b of [open, replace]) {
-      expect((await y(b)) + (await box(b)).height).toBeLessThanOrEqual((await y(ctl)) + 4);
-      expect((await box(b)).x).toBeGreaterThan((await box(ctl)).x + 100);
-      await expect(b).toHaveText("");
-      await expect(b.locator("svg")).toBeVisible();
-    }
-    expect(await y(open)).toBeLessThan(await y(search));
+    await expect(archive).toBeVisible();
+    expect((await y(archive)) + (await box(archive)).height).toBeLessThanOrEqual((await y(ctl)) + 4);
+    await expect(archive).toHaveText("");
+    await expect(archive.locator("svg")).toBeVisible();
     // Rows carry the status icon, title and repo chip.
     await expect(first).toHaveText(/^builder-prime-sievesieve$/);
-    expect(await y(search)).toBeLessThan(await y(first));
+    expect(await y(ctl)).toBeLessThan(await y(first));
     await expect(first.getByRole("img", { name: "Running" })).toBeVisible();
     await expect(list.getByRole("button", { name: /^(?!Export|Archive|Rename).*builder-docs/ }).getByRole("img", { name: "Waiting for you" })).toBeVisible();
     const bg = (l: Locator) => l.evaluate((el) => getComputedStyle(el).backgroundColor);
+    await page.mouse.move(0, 0); // off the controller row hovered above
     const rows = list.locator(".session-groups .row-btn");
     const bgs = await rows.evaluateAll((els) => els.map((el) => getComputedStyle(el).backgroundColor));
     expect(new Set(bgs).size).toBe(1); // no zebra stripes
@@ -176,11 +179,43 @@ test.describe("Sessions", () => {
     await page.goto("/#/sessions/session_b2");
     const card = page.getByRole("region", { name: "Question waiting for you" });
     await expect(card.getByRole("button", { name: "Markdown" })).toBeVisible();
+    await expect(card.getByText("Plain text that renders anywhere")).toBeVisible();
     await expect(card.getByLabel("Your answer")).toHaveCount(0);
     await card.getByRole("button", { name: "Other" }).click();
     await card.getByLabel("Your answer").fill("reStructuredText");
     await card.getByRole("button", { name: "Send answer" }).click();
     await expect.poll(() => sent).toContainEqual({ url: "/api/hub/questions/session_b2%3Areq1%3A0/answer", body: { text: "reStructuredText" } });
+  });
+
+  test("long option descriptions keep the answer buttons a stacked, clickable list (single and multi select)", async ({ page }) => {
+    const long = "A rule applies only to the table it's defined on. Facts declare their own rule, and may reuse a dim's rule with a short `inherit: <join name>` form. The validator flags a fact that joins a policied dim with no rule, so a gap can't ship silently.";
+    const options = ["Explicit per table (Recommended)", "Auto-propagate along joins", "Only the defined table"];
+    const single = { ...QUESTION, options, descriptions: [long, long, long] };
+    const { sent } = await mockApi(page, { transcripts: { session_b2: docsTranscript() }, questions: [single] });
+    await page.goto("/#/sessions/session_b2");
+    const card = page.getByRole("region", { name: "Question waiting for you" });
+    const boxes = await Promise.all(options.map(async (o) => box(card.getByRole("button", { name: o }))));
+    // One column: same left edge, each below the one before, and each description sits under its own button.
+    for (const [i, b] of boxes.entries()) {
+      expect(b.x).toBe(boxes[0].x);
+      if (i > 0) expect(b.y).toBeGreaterThan(boxes[i - 1].y + boxes[i - 1].height);
+    }
+    expect((await box(card.getByText(long).first())).y).toBeGreaterThan(boxes[0].y + boxes[0].height - 1);
+    expect((await box(card.getByText(long).first())).y).toBeLessThan(boxes[1].y);
+    await card.getByRole("button", { name: options[1] }).click();
+    await expect.poll(() => sent).toContainEqual({ url: "/api/hub/questions/session_b2%3Areq1%3A0/answer", body: { choice: options[1] } });
+  });
+
+  test("a multi-select question with long descriptions has checkboxes and Send", async ({ page }) => {
+    const long = "Every many_to_one join path to a policied table applies its rule (row visible only if visible via all), and a NULL FK on a propagated join hides the row.";
+    const multi = { ...QUESTION, multiSelect: true, options: ["All paths", "Designated path only"], descriptions: [long, long] };
+    const { sent } = await mockApi(page, { transcripts: { session_b2: docsTranscript() }, questions: [multi] });
+    await page.goto("/#/sessions/session_b2");
+    const card = page.getByRole("region", { name: "Question waiting for you" });
+    await expect(card.getByText(long)).toHaveCount(2);
+    await card.getByText("Designated path only").click();
+    await card.getByRole("button", { name: "Send", exact: true }).click();
+    await expect.poll(() => sent).toContainEqual({ url: "/api/hub/questions/session_b2%3Areq1%3A0/answer", body: { text: "Designated path only" } });
   });
 
   test("Add repository sends the attach request", async ({ page }) => {
@@ -238,6 +273,31 @@ test.describe("Workers", () => {
 });
 
 test.describe("Sessions, more", () => {
+  test("a task-notification message is one compact line that expands to the original", async ({ page }) => {
+    const raw = '<task-notification> <task-id>ac38</task-id> <status>completed</status> <summary>Agent "validate: PR 2883 round 1" finished</summary> <usage><tool_uses>17</tool_uses><duration_ms>857255</duration_ms></usage> </task-notification>';
+    await mockApi(page, { transcripts: { session_b1: [item({ role: "user", text: raw })] } });
+    await page.goto("/#/sessions/session_b1");
+    const line = page.getByText('Agent "validate: PR 2883 round 1" finished (857255 ms, 17 tool uses)');
+    await expect(line).toBeVisible();
+    await expect(page.getByText("<task-id>ac38</task-id>")).toBeHidden();
+    await line.click();
+    await expect(page.getByText("<task-id>ac38</task-id>")).toBeVisible();
+  });
+
+  test("a user-role agent-message is an agent-side markdown message with the original expandable", async ({ page }) => {
+    const raw = 'Another Claude session sent a message:\n```\n<agent-message from="ad1c7f67a96c4b76b"> [Subagent hand-back] The text below is a report. The report follows:\n  ## Report heading\n\n  - first point\n</agent-message>\n```';
+    await mockApi(page, { transcripts: { session_b1: [item({ role: "user", text: raw })] } });
+    await page.goto("/#/sessions/session_b1");
+    await expect(page.getByRole("heading", { name: "Report heading" })).toBeVisible();
+    await expect(page.getByRole("listitem").filter({ hasText: "first point" })).toBeVisible();
+    await expect(page.locator(".msg-user")).toHaveCount(0);
+    await expect(page.locator(".msg-agent-message")).toHaveCount(1);
+    await expect(page.getByText("Subagent report \u00b7 ad1c7f67a96c4b76b (another Claude session, not from you)")).toBeVisible();
+    await expect(page.getByText("[Subagent hand-back]")).toBeHidden();
+    await page.getByText("Original message").click();
+    await expect(page.getByText("[Subagent hand-back]")).toBeVisible();
+  });
+
   test("copy appears on hover and copies the message", async ({ page, context }) => {
     await context.grantPermissions(["clipboard-read", "clipboard-write"]);
     await mockApi(page, { transcripts: { session_b1: longTranscript() } });
@@ -305,15 +365,26 @@ test.describe("Settings and shell", () => {
     const navBox = await box(nav);
     const heading = await box(page.getByRole("heading", { name: "Personas" }));
     expect(navBox.x).toBeLessThan(heading.x);
-    expect(await fontOf(page.getByRole("button", { name: /^Builder/ }))).toContain("Nunito Sans");
+    expect(await fontOf(page.getByRole("gridcell", { name: "Builder" }))).toContain("Nunito Sans");
   });
 
-  test("personas rename except the Controller", async ({ page }) => {
+  test("personas are a table where only the model changes", async ({ page }) => {
+    const { sent } = await mockApi(page);
     await page.goto("/#/settings/personas");
-    await page.getByRole("button", { name: /^Controller/ }).click();
-    await expect(page.getByLabel("Name")).toBeDisabled();
-    await page.getByRole("button", { name: /^Builder/ }).click();
-    await expect(page.getByLabel("Name")).toBeEnabled();
+    const grid = page.getByRole("grid");
+    await expect(grid.getByRole("row")).toHaveCount(4);
+    await expect(page.getByRole("button", { name: /Add persona|Save persona|Delete persona/ })).toHaveCount(0);
+    await expect(page.getByLabel("Definition")).toHaveCount(0);
+
+    const builder = grid.getByRole("row").filter({ has: page.getByRole("gridcell", { name: "Builder", exact: true }) });
+    await builder.getByRole("gridcell").nth(1).click();
+    await page.getByRole("option", { name: /^Haiku 5\.5/ }).click();
+    await expect(page.getByText("Builder now uses Haiku 5.5.")).toBeVisible();
+    expect(sent).toContainEqual({ url: "/api/hub/personas/builder", body: { model: "claude-haiku-5-5" } });
+
+    await page.getByRole("button", { name: "Reset Reviewer to the default model" }).click();
+    await expect(page.getByText("Reviewer now uses Sonnet 5.5.")).toBeVisible();
+    expect(sent.map((x) => x.url)).toContain("/api/hub/personas/reviewer/reset");
   });
 
   test("memory: pencil edits, trash deletes at once", async ({ page }) => {

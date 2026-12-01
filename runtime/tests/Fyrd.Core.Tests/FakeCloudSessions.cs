@@ -37,6 +37,8 @@ public sealed class FakeCloudSessions : ICloudSessions
     public List<string?> EventAfterIds { get; } = [];
     public List<string> Interrupted { get; } = [];
     public List<string> Archived { get; } = [];
+    /// <summary>Every <see cref="GetAsync"/> call's session id, in order.</summary>
+    public List<string> Got { get; } = [];
     public List<(string SessionId, Fyrd.Core.Hub.HubQuestion Question, IReadOnlyDictionary<string, string> Answers)> Answered { get; } = [];
 
     /// <summary>The next call to any method throws this once (calls queue in order), then the fake behaves normally again.</summary>
@@ -111,6 +113,7 @@ public sealed class FakeCloudSessions : ICloudSessions
 
     public Task<CloudSession> GetAsync(string sessionId, CancellationToken ct = default)
     {
+        lock (Got) Got.Add(sessionId);
         Exception? forSession;
         lock (_getFailures)
             if (_getFailures.Remove(sessionId, out forSession)) { } else forSession = null;
@@ -171,9 +174,13 @@ public sealed class FakeCloudSessions : ICloudSessions
         return Task.CompletedTask;
     }
 
+    /// <summary>Runs before each archive; throw from it to fail that archive.</summary>
+    public Action<string>? OnArchive { get; set; }
+
     public Task ArchiveAsync(string sessionId, CancellationToken ct = default)
     {
         MaybeThrow();
+        OnArchive?.Invoke(sessionId);
         Archived.Add(sessionId);
         return Task.CompletedTask;
     }

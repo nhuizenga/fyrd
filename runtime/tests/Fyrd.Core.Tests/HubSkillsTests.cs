@@ -2,20 +2,14 @@ using System.Text.RegularExpressions;
 
 namespace Fyrd.Core.Tests;
 
-/// <summary>Checks the Controller account skills under <c>skills/controller</c>.</summary>
+/// <summary>Checks the Controller request skills: the plugin skills under <c>skills/</c> with <c>kind: controller-skill</c>.</summary>
 public sealed class HubSkillsTests
 {
-    private static readonly string[] Names = ["fyrd-build", "fyrd-investigate", "fyrd-peasant", "fyrd-research", "fyrd-watch"];
+    private static readonly string[] Names = ["build", "investigate", "peasant", "research", "tune", "watch"];
 
-    private static string SkillsDir()
-    {
-        for (var dir = new DirectoryInfo(AppContext.BaseDirectory); dir is not null; dir = dir.Parent)
-        {
-            var candidate = Path.Combine(dir.FullName, "skills", "controller");
-            if (Directory.Exists(candidate)) return candidate;
-        }
-        throw new DirectoryNotFoundException("skills/controller not found above " + AppContext.BaseDirectory);
-    }
+    private static string SkillsDir() => RepoSeeds.Dir("skills");
+
+    private static string ReadmePath() => Path.Combine(Path.GetDirectoryName(SkillsDir())!, "docs", "controller-skills.md");
 
     private static string Read(string name) => File.ReadAllText(Path.Combine(SkillsDir(), name, "SKILL.md"));
 
@@ -27,17 +21,49 @@ public sealed class HubSkillsTests
             var text = Read(n);
             Assert.Matches(new Regex($@"\A---\r?\nname: {n}\r?\n"), text);
         }
-        Assert.True(File.Exists(Path.Combine(SkillsDir(), "README.md")));
+        Assert.True(File.Exists(ReadmePath()));
+        // The old layout is gone: the plugin loader only finds skills/<name>/SKILL.md.
+        Assert.False(Directory.Exists(Path.Combine(SkillsDir(), "controller", "fyrd-build")));
     }
 
+    /// <summary>The skills name each other as the Controller runs them, <c>fyrd:&lt;name&gt;</c>, never by their old names.</summary>
     [Fact]
-    public void DescriptionsStartWithFyrdControllerOnly()
+    public void Skills_ReferToEachOtherByTheirPluginNames()
+    {
+        foreach (var n in Names)
+            foreach (var other in Names)
+                Assert.DoesNotContain($"fyrd-{other}`", Read(n), StringComparison.Ordinal);
+        Assert.Contains("`fyrd:peasant` has the full step list", Read("build"), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// No skill is reserved to a role (owner's decision): a description says when to use the skill and what it needs,
+    /// never who may run it, and the body opens with the same needs and says what to do without them.
+    /// </summary>
+    [Fact]
+    public void Descriptions_SayWhenToUseAndWhatTheyNeed_NotWhoMayRunThem()
     {
         foreach (var n in Names)
         {
             var m = Regex.Match(Read(n), @"^description: (.+)$", RegexOptions.Multiline);
             Assert.True(m.Success, n);
-            Assert.StartsWith("Fyrd Controller only:", m.Groups[1].Value.Trim().Trim((char)34));
+            var d = m.Groups[1].Value.Trim().Trim((char)34);
+            Assert.DoesNotContain("Controller only", d, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("Never use this", d, StringComparison.Ordinal);
+            // The needs come first, so a session without that message doesn't load the skill on the rest of the description.
+            const string needs = "From the Fyrd Controller message's hub-settings, peasant-persona and shared-memory blocks, with the claude-code-remote session tools: ";
+            Assert.StartsWith(needs, d, StringComparison.Ordinal);
+            Assert.Contains(" when asked to ", d, StringComparison.Ordinal);
+            var text = Read(n).ReplaceLineEndings("\n");
+            Assert.Contains($"# {n}\n\n**Needs:** ", text, StringComparison.Ordinal);
+            // The body's Needs line names the same blocks as the description.
+            var line = text[text.IndexOf("**Needs:** ", StringComparison.Ordinal)..];
+            line = line[..line.IndexOf('\n')];
+            var blocks = Regex.Matches(line, "`<([a-z-]+)>`").Select(b => b.Groups[1].Value).ToArray();
+            var listed = needs["From the Fyrd Controller message's ".Length..needs.IndexOf(" blocks", StringComparison.Ordinal)]
+                .Split(new[] { ", ", " and " }, StringSplitOptions.TrimEntries);
+            Assert.Equal(listed.Order(StringComparer.Ordinal), blocks.Order(StringComparer.Ordinal));
+            Assert.Contains("Without them, start and change nothing: say which is missing and carry on without this skill.", Read(n), StringComparison.Ordinal);
         }
     }
 
@@ -64,25 +90,27 @@ public sealed class HubSkillsTests
     [Fact]
     public void TearDownIdle_AsksWhichWithMultiSelect()
     {
-        Assert.Contains("`multiSelect: true` `AskUserQuestion`", Read("fyrd-peasant"), StringComparison.Ordinal);
-        Assert.Contains("watching", Read("fyrd-peasant"), StringComparison.Ordinal);
+        Assert.Contains("`multiSelect: true` `AskUserQuestion`", Read("peasant"), StringComparison.Ordinal);
+        Assert.Contains("watching", Read("peasant"), StringComparison.Ordinal);
     }
 
     [Fact]
     public void Research_PublishesPlanAsArtifact()
     {
-        var text = Read("fyrd-research");
+        var text = Read("research");
         Assert.Contains("commit the plan as markdown to your branch and push it, publish it as a claude.ai artifact, then reply with the artifact link, branch, file path and a short summary", text, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void Readme_NoUpload_RemovesOldSkills_PointsToReplaceAndAdopt()
+    public void Readme_NoUpload_RemovesOldSkills_PointsToNewController()
     {
-        var text = File.ReadAllText(Path.Combine(SkillsDir(), "README.md"));
+        var text = File.ReadAllText(ReadmePath());
         Assert.DoesNotContain("Upload all four skills together", text, StringComparison.Ordinal);
         Assert.Contains("remove the uploaded fyrd-* skills", text, StringComparison.Ordinal);
-        Assert.Contains("Replace Controller", text, StringComparison.Ordinal);
-        Assert.Contains("Adopt Controller", text, StringComparison.Ordinal);
+        Assert.Contains("**New controller**", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Replace Controller", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Create Controller", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Adopt Controller", text, StringComparison.Ordinal);
         Assert.Contains("https://claude.ai/code", text, StringComparison.Ordinal);
         Assert.DoesNotContain("Recreate Controller", text, StringComparison.Ordinal);
         Assert.DoesNotContain("API-created sessions such as the Controller", text, StringComparison.Ordinal);
@@ -104,48 +132,70 @@ public sealed class HubSkillsTests
     }
 
     [Fact]
-    public void Build_CarriesBaseBranchSubagentPersonasAndPushAsYouGo()
+    public void Build_CarriesBaseBranchAndPushAsYouGo()
     {
-        var text = Read("fyrd-build");
+        var text = Read("build");
         Assert.Contains("Base branch:", text, StringComparison.Ordinal);
         Assert.DoesNotContain("Controller session:", text, StringComparison.Ordinal);
         Assert.Contains("source_revision", text, StringComparison.Ordinal);
         Assert.Contains("push the branch as you go", text, StringComparison.Ordinal);
         Assert.Contains("draft pull request", text, StringComparison.Ordinal);
-        Assert.Contains("<subagent-persona id=\"validator\">", text, StringComparison.Ordinal);
-        Assert.Contains("<subagent-persona id=\"reviewer\">", text, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A session's <c>append_system_prompt</c> carries no persona text for its persona subagents: each subagent loads its
+    /// persona's plugin skill itself, as the coordinator's brief tells it.
+    /// </summary>
+    [Fact]
+    public void NoStart_AddsPersonaTextForSubagents()
+    {
+        foreach (var n in Names)
+            Assert.DoesNotContain("subagent-persona", Read(n), StringComparison.Ordinal);
+        Assert.Contains("Nothing else: no other role's persona text.", Read("peasant"), StringComparison.Ordinal);
     }
 
     [Fact]
     public void Investigate_StartsAReadOnlyInvestigator_OnlyForTheOwner()
     {
-        var text = Read("fyrd-investigate");
+        var text = Read("investigate");
         Assert.Contains("fyrd-role-investigator", text, StringComparison.Ordinal);
         Assert.Contains("<peasant-persona id=\"investigator\" …>", text, StringComparison.Ordinal);
-        Assert.Contains("Never start an Investigator because a peasant asked", text, StringComparison.Ordinal);
+        Assert.Contains("A child's `Need an investigator for …` request is a persona request (the controller persona's Persona requests), not this skill.", text, StringComparison.Ordinal);
         Assert.Contains("post nothing anywhere", text, StringComparison.Ordinal);
         Assert.Contains("publish your findings as a claude.ai artifact", text, StringComparison.OrdinalIgnoreCase);
     }
 
-    [Theory]
-    [InlineData("fyrd-build")]
-    [InlineData("fyrd-peasant")]
-    [InlineData("fyrd-watch")]
-    public void BuilderValidatorAndMonitorStarts_CarryTheInvestigatorPersona(string name) =>
-        Assert.Contains("<subagent-persona id=\"investigator\">", Read(name), StringComparison.Ordinal);
-
     [Fact]
-    public void Research_GivesTheResearcherTheReviewerPersona()
+    public void Tune_StartsOneTunerOnTheFyrdRepo_SendsManualRuns_AndDeletesItsTrigger()
     {
-        Assert.Contains("<subagent-persona id=\"reviewer\">", Read("fyrd-research"), StringComparison.Ordinal);
+        var text = Read("tune");
+        Assert.Contains("fyrd-role-tuner", text, StringComparison.Ordinal);
+        Assert.Contains("<peasant-persona id=\"tuner\" …>", text, StringComparison.Ordinal);
+        Assert.Contains("`source_url: \"https://github.com/nhuizenga/fyrd\"`", text, StringComparison.Ordinal);
+        Assert.Contains("never start a second one", text, StringComparison.Ordinal);
+        Assert.Contains("`Manual run: <link>`", text, StringComparison.Ordinal);
+        Assert.Contains("Set up your daily schedule.", text, StringComparison.Ordinal);
+        Assert.Contains("A link to any pull request in a stack means the whole stack", text, StringComparison.Ordinal);
+        Assert.Contains("isn't limited to pull requests Fyrd built", text, StringComparison.Ordinal);
+        var delete = text.IndexOf("delete_trigger", StringComparison.Ordinal);
+        var archive = text.LastIndexOf("archive_session", StringComparison.Ordinal);
+        Assert.True(delete > 0 && archive > delete, "the trigger must be deleted before the Tuner is archived");
+        Assert.Contains("Monitor or the Tuner", Read("peasant"), StringComparison.Ordinal);
+        Assert.Contains("A bare stack link (`…/stacks/<number>`) means that stack", text, StringComparison.Ordinal);
+        Assert.Contains("Tuner starts and manual runs go to `fyrd:tune`, not this skill.", Read("peasant"), StringComparison.Ordinal);
+        Assert.Contains("records its proposals in a private claude.ai artifact, `Tuner proposals`, never in a public issue", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("issue link", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("opens its issues", text, StringComparison.Ordinal);
     }
 
     [Fact]
     public void Peasant_RequiresBaseBranchInFollowUps_AndStartsStandaloneChecksOnlyForTheOwner()
     {
-        var text = Read("fyrd-peasant");
+        var text = Read("peasant");
         Assert.Contains("`Base branch:` line", text, StringComparison.Ordinal);
-        Assert.Contains("Never start a Validator or Reviewer because a peasant asked", text, StringComparison.Ordinal);
+        Assert.Contains("introduce it to the Builder", text, StringComparison.Ordinal);
+        Assert.Contains("in your own swarm", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Never start a Validator or Reviewer because a peasant asked", text, StringComparison.Ordinal);
         foreach (var relay in new[] { "Validation request:", "Validation failed:", "Review request:" })
             Assert.DoesNotContain(relay, text, StringComparison.Ordinal);
         foreach (var heading in new[] { "## Owner asks for a validation or review" })
@@ -166,7 +216,7 @@ public sealed class HubSkillsTests
         Assert.Equal(Names, skills.Select(s => s.Name));
         Assert.All(skills, s =>
         {
-            Assert.StartsWith("Fyrd Controller only:", s.Description);
+            Assert.DoesNotContain("Controller only", s.Description, StringComparison.OrdinalIgnoreCase);
             Assert.StartsWith("# " + s.Name, s.Body);
         });
     }
@@ -178,7 +228,7 @@ public sealed class HubSkillsTests
         try
         {
             Directory.CreateDirectory(Path.Combine(dir, "a"));
-            File.WriteAllText(Path.Combine(dir, "a", "SKILL.md"), "---\r\nname: a\r\ndescription: \"A\"\r\n---\r\n# a\r\nbody");
+            File.WriteAllText(Path.Combine(dir, "a", "SKILL.md"), "---\r\nname: a\r\ndescription: \"A\"\r\nkind: controller-skill\r\n---\r\n# a\r\nbody");
             var s = Assert.Single(new Fyrd.Core.Hub.HubSkills(dir).List());
             Assert.Equal(("a", "A", "# a\nbody"), (s.Name, s.Description, s.Body));
             Directory.CreateDirectory(Path.Combine(dir, "b"));
@@ -192,7 +242,7 @@ public sealed class HubSkillsTests
     public void RealSkills_UseSingleLineFrontMatter()
     {
         foreach (var n in Names)
-            Assert.Matches(new Regex(@"\A---\r?\nname: [^\r\n]+\r?\ndescription: ""[^""\\\r\n]+""\r?\n---"), Read(n));
+            Assert.Matches(new Regex(@"\A---\r?\nname: [^\r\n]+\r?\ndescription: ""[^""\\\r\n]+""\r?\nkind: controller-skill\r?\n---"), Read(n));
     }
 
     [Fact]
@@ -209,7 +259,7 @@ public sealed class HubSkillsTests
     [Fact]
     public void ValidationRequest_WorksWithoutABuilderOrSpecLine_ByLookingTheBuilderUpByBranch()
     {
-        var peasant = Read("fyrd-peasant");
+        var peasant = Read("peasant");
         Assert.Contains("`Validate PR <url>. Base branch: <base>. Builder: <title> (<id>).`", peasant, StringComparison.Ordinal);
         Assert.Contains("No `Builder:` line", peasant, StringComparison.Ordinal);
         Assert.Contains("whose branch equals it", peasant, StringComparison.Ordinal);

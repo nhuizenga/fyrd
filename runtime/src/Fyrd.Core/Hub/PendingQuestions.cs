@@ -43,12 +43,18 @@ public static class PendingQuestions
             {
                 var i = index++;
                 if (Str(q, "question") is not { } text) continue;
-                var options = q.TryGetProperty("options", out var opts) && opts.ValueKind == JsonValueKind.Array
-                    ? opts.EnumerateArray().Select(o => Str(o, "label")).OfType<string>().ToList()
-                    : [];
+                var options = new List<string>();
+                var descriptions = new List<string?>();
+                if (q.TryGetProperty("options", out var opts) && opts.ValueKind == JsonValueKind.Array)
+                    foreach (var o in opts.EnumerateArray())
+                    {
+                        if (Str(o, "label") is not { } label) continue;
+                        options.Add(label);
+                        descriptions.Add(Str(o, "description") is { } d && !string.IsNullOrWhiteSpace(d) ? d : null);
+                    }
                 var multi = q.TryGetProperty("multiSelect", out var m) && m.ValueKind == JsonValueKind.True;
                 result.Add(new HubQuestion($"{sessionId}:{requestId}:{i}", sessionId, title, text, options, multi,
-                    e.CreatedAt, toolUseId, requestId, inputCopy));
+                    e.CreatedAt, toolUseId, requestId, inputCopy, descriptions));
             }
         }
         return result;
