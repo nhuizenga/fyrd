@@ -1,0 +1,36 @@
+#!/usr/bin/env node
+// The plugin's `fyrd` command on a session's PATH (Claude Code adds a plugin's bin/ to the Bash tool's PATH).
+//   fyrd gh <subcommand> ...   the GitHub operations of the fyrd:github skill (skills/github/gh.mjs)
+// Anything else goes to the next `fyrd` on PATH (the Fyrd tool, if installed), so this file never hides it.
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const self = fs.realpathSync(fileURLToPath(import.meta.url));
+const args = process.argv.slice(2);
+
+if (args[0] === "gh") {
+  const { main } = await import(pathToFileURL(path.join(path.dirname(self), "..", "skills", "github", "gh.mjs")).href);
+  process.exitCode = main(args.slice(1));
+} else {
+  const win = process.platform === "win32";
+  const names = win ? ["fyrd.exe", "fyrd.cmd", "fyrd.bat"] : ["fyrd"];
+  let other = null;
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter).filter(Boolean)) {
+    for (const n of names) {
+      const file = path.join(dir, n);
+      try {
+        if (fs.statSync(file).isFile() && fs.realpathSync(file) !== self) { other = file; break; }
+      } catch { /* not there */ }
+    }
+    if (other) break;
+  }
+  if (!other) {
+    process.stderr.write("Usage: fyrd gh <subcommand> ... (see the fyrd:github skill). No other `fyrd` command is on PATH.\n");
+    process.exitCode = 2;
+  } else {
+    const r = spawnSync(other, args, { stdio: "inherit", shell: win && /\.(cmd|bat)$/i.test(other) });
+    process.exitCode = r.status ?? 1;
+  }
+}
