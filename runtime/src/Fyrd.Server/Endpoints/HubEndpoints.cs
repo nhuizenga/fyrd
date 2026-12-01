@@ -67,7 +67,8 @@ internal static partial class HubEndpoints
             if (string.IsNullOrWhiteSpace(body.Instructions)) return Task.FromResult(Bad("Instructions are required."));
             try
             {
-                var launch = controllers.Start(new LaunchRequest(body.Model, body.Instructions), state.Sessions.Count);
+                var launch = controllers.Start(new LaunchRequest(body.Model, body.Instructions),
+                    state.Sessions.Select(s => s.Id).ToHashSet(StringComparer.Ordinal));
                 return Task.FromResult(Results.Accepted(value: new { pendingId = launch.PendingId, name = launch.Name }));
             }
             catch (ArgumentException e)

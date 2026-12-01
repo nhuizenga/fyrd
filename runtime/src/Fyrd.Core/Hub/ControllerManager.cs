@@ -107,12 +107,12 @@ public sealed partial class ControllerManager
     }
 
     /// <summary>
-    /// Validates the request, checks <c>session_cap</c> against <paramref name="liveSessions"/> (every listed Fyrd session)
-    /// plus the launches not yet listed, reserves a unique name, builds the opening message (so a missing persona fails
+    /// Validates the request, checks <c>session_cap</c> against <paramref name="liveSessionIds"/> (every listed Fyrd
+    /// session) plus the launches whose session is not among them, reserves a unique name, builds the opening message (so a missing persona fails
     /// before any side effect), and runs the launch in the background. Throws <see cref="ArgumentException"/> for bad
     /// input, <see cref="SessionCapException"/> at the cap and <see cref="HubConfigException"/> for a missing persona.
     /// </summary>
-    public ControllerLaunch Start(LaunchRequest request, int liveSessions)
+    public ControllerLaunch Start(LaunchRequest request, IReadOnlySet<string> liveSessionIds)
     {
         var model = request.Model?.Trim() ?? "";
         var instructions = request.Instructions?.Trim() ?? "";
@@ -127,8 +127,10 @@ public sealed partial class ControllerManager
         ControllerLaunch pending;
         lock (_lock)
         {
-            var unlisted = _launches.Values.Count(l => l.Launch.Error is null);
-            var live = liveSessions + unlisted;
+            // A launch whose session the poll already lists is counted there, not twice.
+            var unlisted = _launches.Values.Count(l =>
+                l.Launch.Error is null && (l.Launch.SessionId is not { } id || !liveSessionIds.Contains(id)));
+            var live = liveSessionIds.Count + unlisted;
             if (live + 1 > cap) throw new SessionCapException($"{live}/{cap} sessions live");
             var taken = _registry.List().Select(e => e.Name)
                 .Concat(_launches.Values.Where(l => l.Launch.Error is null).Select(l => l.Launch.Name))

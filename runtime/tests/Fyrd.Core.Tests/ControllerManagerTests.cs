@@ -43,6 +43,10 @@ public sealed class ControllerManagerTests : IDisposable
         new(_owner, _cloud, new HubPersonas(_home.Paths, _seeds), memory ?? new HubMemory(_home.Paths), _config,
             _home.Paths, _registry, new UtcClock(Now), null, sessionSkills);
 
+    private static readonly IReadOnlySet<string> NoSessions = new HashSet<string>();
+
+    private static IReadOnlySet<string> Ids(params string[] ids) => ids.ToHashSet();
+
     private static ControllerLaunch Pending(string name = "controller-2612011430", string model = "claude-sonnet-5-5") =>
         new("launch_x", name, "rework session mgmt", model, Now);
 
@@ -186,8 +190,8 @@ public sealed class ControllerManagerTests : IDisposable
         _owner.CreatedIds.Enqueue("session_b");
         var m = Make();
 
-        var a = m.Start(new LaunchRequest("claude-sonnet-5-5", "one"), 0);
-        var b = m.Start(new LaunchRequest("claude-opus-5-5", "two"), 0);
+        var a = m.Start(new LaunchRequest("claude-sonnet-5-5", "one"), NoSessions);
+        var b = m.Start(new LaunchRequest("claude-opus-5-5", "two"), NoSessions);
         Assert.Equal(2, m.Launches.Count);
         Assert.All(m.Launches, l => Assert.Null(l.SessionId));
 
@@ -207,8 +211,8 @@ public sealed class ControllerManagerTests : IDisposable
     {
         _owner.HoldCreate = new TaskCompletionSource();
         var m = Make();
-        var a = m.Start(new LaunchRequest("claude-sonnet-5-5", "one"), 0);
-        var b = m.Start(new LaunchRequest("claude-sonnet-5-5", "two"), 0);
+        var a = m.Start(new LaunchRequest("claude-sonnet-5-5", "one"), NoSessions);
+        var b = m.Start(new LaunchRequest("claude-sonnet-5-5", "two"), NoSessions);
         Assert.Equal("controller-2612011430", a.Name);
         Assert.Equal("controller-2612011430-2", b.Name);
         _owner.HoldCreate.SetResult();
@@ -221,7 +225,7 @@ public sealed class ControllerManagerTests : IDisposable
         _registry.Upsert(new ControllerEntry("session_old", "controller-2612011430", "", Now));
         _owner.HoldCreate = new TaskCompletionSource();
         var m = Make();
-        var a = m.Start(new LaunchRequest("claude-sonnet-5-5", "one"), 0);
+        var a = m.Start(new LaunchRequest("claude-sonnet-5-5", "one"), NoSessions);
         Assert.Equal("controller-2612011430-2", a.Name);
         _owner.HoldCreate.SetResult();
         await m.WhenIdle();
@@ -241,12 +245,30 @@ public sealed class ControllerManagerTests : IDisposable
         _config.Save(_config.Load() with { SessionCap = 3 });
         _owner.HoldCreate = new TaskCompletionSource();
         var m = Make();
-        m.Start(new LaunchRequest("claude-sonnet-5-5", "one"), 1);
+        m.Start(new LaunchRequest("claude-sonnet-5-5", "one"), Ids("session_1"));
 
-        var e = Assert.Throws<SessionCapException>(() => m.Start(new LaunchRequest("claude-sonnet-5-5", "two"), 2));
+        var e = Assert.Throws<SessionCapException>(() =>
+            m.Start(new LaunchRequest("claude-sonnet-5-5", "two"), Ids("session_1", "session_2")));
 
         Assert.Equal("3/3 sessions live", e.Message);
         Assert.Single(m.Launches);
+        _owner.HoldCreate.SetResult();
+        await m.WhenIdle();
+    }
+
+    [Fact]
+    public async Task Start_LaunchWhoseSessionIsListed_IsNotCountedTwice()
+    {
+        _config.Save(_config.Load() with { SessionCap = 2 });
+        _owner.CreatedIds.Enqueue("session_new");
+        var m = Make();
+        await m.LaunchAsync(Pending() with { PendingId = "launch_new" }, "x", default);
+        _owner.HoldCreate = new TaskCompletionSource();
+
+        // The poll lists the new session but has not pruned its launch yet: one live session, not two.
+        m.Start(new LaunchRequest("claude-sonnet-5-5", "two"), Ids("session_new"));
+
+        Assert.Equal(2, m.Launches.Count);
         _owner.HoldCreate.SetResult();
         await m.WhenIdle();
     }
@@ -260,7 +282,7 @@ public sealed class ControllerManagerTests : IDisposable
     public void Start_BadInput_ThrowsArgument(string model, string? instructions)
     {
         var m = Make();
-        Assert.Throws<ArgumentException>(() => m.Start(new LaunchRequest(model, instructions!), 0));
+        Assert.Throws<ArgumentException>(() => m.Start(new LaunchRequest(model, instructions!), NoSessions));
         Assert.Empty(m.Launches);
         Assert.Empty(_owner.Created);
     }
@@ -270,7 +292,7 @@ public sealed class ControllerManagerTests : IDisposable
     {
         var m = Make();
         Assert.Throws<ArgumentException>(() =>
-            m.Start(new LaunchRequest("claude-sonnet-5-5", new string('a', ControllerManager.MaxInstructions + 1)), 0));
+            m.Start(new LaunchRequest("claude-sonnet-5-5", new string('a', ControllerManager.MaxInstructions + 1)), NoSessions));
     }
 
     [Fact]
@@ -278,7 +300,7 @@ public sealed class ControllerManagerTests : IDisposable
     {
         Directory.Delete(Path.Combine(_seeds, "controller"), true);
         var m = Make();
-        var ex = Assert.Throws<HubConfigException>(() => m.Start(new LaunchRequest("claude-sonnet-5-5", "x"), 0));
+        var ex = Assert.Throws<HubConfigException>(() => m.Start(new LaunchRequest("claude-sonnet-5-5", "x"), NoSessions));
         Assert.Equal("The Controller persona is missing.", ex.Message);
         Assert.Empty(m.Launches);
         Assert.Empty(_owner.Created);
@@ -320,7 +342,7 @@ public sealed class ControllerManagerTests : IDisposable
         var m = Make();
         await m.LaunchAsync(Pending() with { PendingId = "launch_ok" }, "x", default);
         _owner.HoldCreate = new TaskCompletionSource();
-        var inFlight = m.Start(new LaunchRequest("claude-sonnet-5-5", "y"), 0);
+        var inFlight = m.Start(new LaunchRequest("claude-sonnet-5-5", "y"), NoSessions);
         _registry.Remove("session_ok");
 
         m.Prune(new HashSet<string>());
@@ -335,7 +357,7 @@ public sealed class ControllerManagerTests : IDisposable
     {
         _owner.HoldCreate = new TaskCompletionSource();
         var m = Make();
-        m.Start(new LaunchRequest("claude-sonnet-5-5", "x"), 0);
+        m.Start(new LaunchRequest("claude-sonnet-5-5", "x"), NoSessions);
         Assert.False(Assert.Single(m.Launches).Done);
         _owner.HoldCreate.SetResult();
         await m.WhenIdle();
@@ -360,7 +382,7 @@ public sealed class ControllerManagerTests : IDisposable
     {
         _owner.HoldCreate = new TaskCompletionSource();
         var m = Make();
-        var l = m.Start(new LaunchRequest("claude-sonnet-5-5", "x"), 0);
+        var l = m.Start(new LaunchRequest("claude-sonnet-5-5", "x"), NoSessions);
         Assert.False(m.Dismiss(l.PendingId));
         _owner.HoldCreate.SetResult();
         await m.WhenIdle();
@@ -372,7 +394,7 @@ public sealed class ControllerManagerTests : IDisposable
         var state = new HubState();
         var m = new ControllerManager(_owner, _cloud, new HubPersonas(_home.Paths, _seeds), new HubMemory(_home.Paths),
             _config, _home.Paths, _registry, new UtcClock(Now), state: state);
-        m.Start(new LaunchRequest("claude-sonnet-5-5", "x"), 0);
+        m.Start(new LaunchRequest("claude-sonnet-5-5", "x"), NoSessions);
         await state.PollRequested.WaitAsync(TimeSpan.FromSeconds(10));
         Assert.True(_registry.Get(Ctl)!.Delivered);
     }
