@@ -1,15 +1,16 @@
 import type { Page } from "@playwright/test";
-import type { HubPersona, HubQuestion, MemoryEntry, HubSessionView, HubState, PullRequestStatus, StackMergeView, TranscriptItem } from "../src/types";
+import type { ControllerLaunch, HubPersona, HubQuestion, MemoryEntry, HubSessionView, HubState, PullRequestStatus, StackMergeView, TranscriptItem } from "../src/types";
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
 
 export const session = (o: Partial<HubSessionView>): HubSessionView => ({
   id: "session_x", title: "builder-x", role: "builder", status: "idle", repo: null, branch: null,
-  createdAt: minutesAgo(60 * 26), lastActivity: minutesAgo(5), pullRequests: [], tags: ["fyrd-hub", "fyrd-role-builder"], ...o,
+  createdAt: minutesAgo(60 * 26), lastActivity: minutesAgo(5), pullRequests: [], tags: ["fyrd-hub", "fyrd-role-builder"],
+  parentId: "session_ctl", standing: false, ...o,
 });
 
 export const SESSIONS: HubSessionView[] = [
-  session({ id: "session_ctl", title: "Controller role", role: "controller", tags: [] }),
+  session({ id: "session_ctl", title: "Controller role", role: "controller", tags: ["fyrd-hub", "fyrd-role-controller"], parentId: null, summary: "Ship the prime sieve" }),
   session({
     id: "session_b1", title: "builder-prime-sieve", status: "running", repo: "acme/sieve",
     cost: { costToday: 47.5, limitUsd: 50, ratio: 0.95, estimated: true, blocked: null, canExtend: true, exempt: false },
@@ -90,6 +91,10 @@ export interface MockOptions {
   message?: { delayMs: number; status?: number };
   /** Peasant shared-memory proposals waiting for approval. */
   pending?: { id: string; text: string; source: string; sessionId: string; at: string }[];
+  /** Refuse `POST /api/hub/controllers` with this 409 detail (the session cap). */
+  launchRefused?: string;
+  /** Controller launches the state lists from the start. */
+  launches?: ControllerLaunch[];
   /** Session rows to serve instead of the defaults. */
   sessions?: HubSessionView[];
   /** A live `progress` frame per session, sent after its items. */
@@ -104,7 +109,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     sessions: [...(opts.sessions ?? SESSIONS), ...(opts.stack ? [STACK_SESSION] : [])].map((x) => (opts.prs && x.id === "session_b1" ? { ...x, pullRequests: opts.prs.map((p) => p.url) } : x)), questions: opts.questions ?? [], signedOut: false, lastError: null,
     lastPollAt: new Date().toISOString(),
     budget: { date: "2026-11-01", timeZone: "UTC", fyrdCostToday: 120, fyrdLimitUsd: 500, fyrdBlocked: false },
-    controller: { sessionId: "session_ctl", url: "https://claude.ai/code/session_ctl" },
+    launches: opts.launches ?? [],
     pendingMemory: opts.pending?.length ?? 0,
     gitHub: { configured: true, login: "octocat", error: null },
     pullRequests: opts.stack ? Object.fromEntries(STACK_PRS.map((p) => [p.url, p])) : {},
@@ -146,6 +151,22 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       return route.fulfill(opts.message.status && opts.message.status >= 400
         ? { status: opts.message.status, json: { detail: "Upstream down" } }
         : { status: 204 });
+    }
+    // New controller: refused at the cap when asked to, else a starting… launch the state lists from now on.
+    if (req.method() === "POST" && path === "/api/hub/controllers") {
+      if (opts.launchRefused) return route.fulfill({ status: 409, json: { detail: opts.launchRefused } });
+      const body = req.postDataJSON() as { model: string; instructions: string };
+      const launch = {
+        pendingId: `launch_${(state.launches?.length ?? 0) + 1}`, name: "controller-2612011500",
+        summary: body.instructions.split("\n")[0], model: body.model, startedAt: new Date().toISOString(), sessionId: null, error: null,
+      };
+      state.launches = [...(state.launches ?? []), launch];
+      return route.fulfill({ status: 202, json: { pendingId: launch.pendingId, name: launch.name } });
+    }
+    const dismiss = /^\/api\/hub\/controllers\/launches\/([^/]+)\/dismiss$/.exec(path);
+    if (dismiss) {
+      state.launches = (state.launches ?? []).filter((l) => l.pendingId !== dismiss[1]);
+      return route.fulfill({ status: 204 });
     }
     if (path === "/api/hub/state") return route.fulfill({ json: state });
     if (/^\/api\/hub\/sessions\/[^/]+\/budget$/.test(path)) {

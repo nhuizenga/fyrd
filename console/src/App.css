@@ -61,7 +61,7 @@ body { margin: 0; background: var(--a2-background-color-default); color: var(--a
 
 .thread-status { display: inline-flex; align-items: center; gap: 4px; }
 
-/* Session list: the Controller, its controls, search, then everyone else (zebra striped). */
+/* Session list: the new-controller form, search, then the swarms, Standing and Unassigned. */
 .session-list { list-style: none; margin: 0; padding: 0; }
 .session-row { display: flex; align-items: center; gap: 8px; }
 .session-row-text { display: flex; flex-direction: column; min-width: 0; }
@@ -87,7 +87,20 @@ body { margin: 0; background: var(--a2-background-color-default); color: var(--a
 .session-item:focus-within .session-item-actions { opacity: 1; visibility: visible; transition: none; }
 /* Touch has no hover: keep them always visible, inside the item's own box so they don't cover the item above. */
 @media (hover: none) { .session-item-actions { position: absolute; opacity: 1; visibility: visible; bottom: auto; top: 2px; right: 2px; } }
-.create-controller { display: flex; flex-direction: column; gap: 6px; }
+.new-controller { display: flex; flex-direction: column; gap: 6px; }
+/* A controller row: chevron, then the usual row. Its children sit indented under it. */
+.session-item-controller { display: flex; align-items: stretch; }
+.session-item-controller > .row-btn { flex: 1; min-width: 0; width: auto; }
+.swarm-toggle { flex: none; width: 20px; padding: 0; border: 0; background: none; font: inherit; cursor: pointer; color: inherit; }
+.swarm-children { padding-left: 32px; }
+.session-row-summary { display: block; font-size: 0.8125rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The title truncates; the needs-input marker and a collapsed controller's count stay visible after it. */
+.session-row-head { display: flex; align-items: baseline; min-width: 0; }
+.needs-input { flex: none; margin-left: 4px; }
+.swarm-count { flex: none; margin-left: 4px; color: var(--a2-foreground-color-subdued); }
+.launch-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px 4px 26px; }
+.launch-row .session-row-text { flex: 1; }
+.launch-error { font-size: 0.8125rem; color: var(--a2-foreground-color-danger, #c00); }
 .details { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; font-size: 0.875rem; }
 .details dt { color: var(--a2-foreground-color-subdued); }
 .details dd { margin: 0; overflow-wrap: anywhere; }
@@ -197,11 +210,9 @@ body { margin: 0; background: var(--a2-background-color-default); color: var(--a
 .attachment-remove { display: inline-flex; align-items: center; border: 0; background: transparent; padding: 2px; border-radius: 50%; cursor: pointer; color: inherit; }
 .attachment-remove:hover:not(:disabled), .attachment-remove:focus-visible { background: var(--a2-border-color-subdued); }
 
-/* Persona groups in the session list. */
+/* Standing and Unassigned groups in the session list. */
 .session-group { margin-bottom: 4px; }
 .session-group-head { display: flex; align-items: center; gap: 4px; }
 .session-group-toggle { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; padding: 4px 6px; border: 0; background: none; font: inherit; font-weight: 600; cursor: pointer; text-align: left; color: inherit; }
 .session-group-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.drag-handle { display: inline-flex; cursor: grab; opacity: 0.6; }
-.session-group-move { display: flex; }
 .persona-default { display: flex; align-items: center; gap: 8px; }

@@ -47,7 +47,7 @@ test.describe("Sessions", () => {
       page.getByText("Step 1:"),
       page.getByRole("button", { name: /^(?!Export|Archive|Rename).*builder-prime-sieve/ }).locator(".session-row-title"),
       page.getByLabel("Message this session"),
-      page.getByRole("button", { name: "Send" }),
+      page.getByRole("button", { name: "Send", exact: true }),
     ]) {
       expect(await fontOf(l)).toContain("Nunito Sans");
     }
@@ -111,32 +111,35 @@ test.describe("Sessions", () => {
     expect((await download).suggestedFilename()).toMatch(/\.jsonl$/);
   });
 
-  test("list: Controller, its controls, search, then others with status icons; rows highlight on hover", async ({ page }) => {
+  test("list: new-controller form, search, then controllers with their children; rows highlight on hover", async ({ page }) => {
     await page.goto("/#/sessions");
     const list = page.getByRole("complementary", { name: "Session list" });
     const y = async (l: Locator) => (await box(l)).y;
-    const ctl = list.getByRole("button", { name: /^(?!Export|Archive|Rename).*Controller role/ });
-    const open = list.getByRole("button", { name: "Open Controller" });
+    const x = async (l: Locator) => (await box(l)).x;
+    const form = list.getByRole("form", { name: "New controller" });
+    const ctl = list.getByRole("button", { name: /^(?!Export|Archive|Rename|Collapse|Expand|Send).*Controller role/ });
+    const archive = list.getByRole("button", { name: "Archive Controller role" });
     const search = list.getByLabel("Search sessions");
     const first = list.getByRole("button", { name: /^(?!Export|Archive|Rename).*builder-prime-sieve/ });
-    // Open/Replace are icons just above the Controller's row, right-aligned; they appear after a deliberate hover.
-    await expect(open).toBeHidden();
+    // The form is at the very top, then the search, then the controller with its summary and its children indented.
+    expect(await y(form)).toBeLessThan(await y(search));
+    expect(await y(search)).toBeLessThan(await y(ctl));
+    await expect(ctl).toContainText("Ship the prime sieve");
+    expect(await x(first)).toBeGreaterThan((await x(ctl)) + 8);
+    // The controller's actions are icons just above its row, right-aligned; they appear after a deliberate hover.
+    await expect(archive).toBeHidden();
     await ctl.hover();
-    await expect(open).toBeVisible();
-    const replace = list.getByRole("button", { name: "Replace Controller" });
-    for (const b of [open, replace]) {
-      expect((await y(b)) + (await box(b)).height).toBeLessThanOrEqual((await y(ctl)) + 4);
-      expect((await box(b)).x).toBeGreaterThan((await box(ctl)).x + 100);
-      await expect(b).toHaveText("");
-      await expect(b.locator("svg")).toBeVisible();
-    }
-    expect(await y(open)).toBeLessThan(await y(search));
+    await expect(archive).toBeVisible();
+    expect((await y(archive)) + (await box(archive)).height).toBeLessThanOrEqual((await y(ctl)) + 4);
+    await expect(archive).toHaveText("");
+    await expect(archive.locator("svg")).toBeVisible();
     // Rows carry the status icon, title and repo chip.
     await expect(first).toHaveText(/^builder-prime-sievesieve$/);
-    expect(await y(search)).toBeLessThan(await y(first));
+    expect(await y(ctl)).toBeLessThan(await y(first));
     await expect(first.getByRole("img", { name: "Running" })).toBeVisible();
     await expect(list.getByRole("button", { name: /^(?!Export|Archive|Rename).*builder-docs/ }).getByRole("img", { name: "Waiting for you" })).toBeVisible();
     const bg = (l: Locator) => l.evaluate((el) => getComputedStyle(el).backgroundColor);
+    await page.mouse.move(0, 0); // off the controller row hovered above
     const rows = list.locator(".session-groups .row-btn");
     const bgs = await rows.evaluateAll((els) => els.map((el) => getComputedStyle(el).backgroundColor));
     expect(new Set(bgs).size).toBe(1); // no zebra stripes
@@ -211,7 +214,7 @@ test.describe("Sessions", () => {
     const card = page.getByRole("region", { name: "Question waiting for you" });
     await expect(card.getByText(long)).toHaveCount(2);
     await card.getByText("Designated path only").click();
-    await card.getByRole("button", { name: "Send" }).click();
+    await card.getByRole("button", { name: "Send", exact: true }).click();
     await expect.poll(() => sent).toContainEqual({ url: "/api/hub/questions/session_b2%3Areq1%3A0/answer", body: { text: "Designated path only" } });
   });
 

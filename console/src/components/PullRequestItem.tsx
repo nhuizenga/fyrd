@@ -73,7 +73,7 @@ export default function PullRequestItem({ url, status: st, actionsHidden, error,
               {nudges.map((n) => (
                 <Menu.Item
                   key={n.kind} label={n.label} disabled={!!n.disabledReason}
-                  title={n.disabledReason ?? `Sends to ${n.to?.title ?? "the Controller"}`}
+                  title={n.disabledReason ?? `Sends to ${n.to?.title ?? "the controller"}`}
                   onClick={() => onNudge?.(n)}
                 />
               ))}
