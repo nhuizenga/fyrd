@@ -5,7 +5,7 @@ using Fyrd.Core.Config;
 
 namespace Fyrd.Core.Hub;
 
-/// <summary>What the console's New controller form sends.</summary>
+/// <summary>What the console's New controller view sends.</summary>
 public sealed record LaunchRequest(string Model, string Instructions);
 
 /// <summary>

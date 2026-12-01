@@ -78,53 +78,95 @@ it("controller pinned first", () => {
 });
 
 describe("new controller", () => {
-  const form = () => screen.getByRole("form", { name: "New controller" });
+  const newRow = () => screen.getByRole("button", { name: /^New controller/ });
+  const box = () => screen.getByLabelText("Message a new controller");
+  const openNew = async () => {
+    await userEvent.click(newRow());
+    await screen.findByRole("heading", { name: "New controller" });
+  };
 
-  it("new-controller form sits above search and the list", () => {
+  it("a New controller row is first in the list, above search, styled as a session row", () => {
     renderScreen(swarms());
     const pane = screen.getByRole("complementary", { name: "Session list" });
-    expect(pane.firstElementChild).toBe(form());
-    expect(before(form(), screen.getByLabelText("Search sessions"))).toBe(true);
+    const rows = within(pane).getAllByRole("button").filter((b) => b.className.includes("row-btn"));
+    expect(rows[0]).toBe(newRow());
+    expect(newRow()).toHaveClass("session-row");
+    expect(newRow()).toHaveTextContent("Start a new swarm");
+    expect(before(newRow(), screen.getByLabelText("Search sessions"))).toBe(true);
     expect(before(screen.getByLabelText("Search sessions"), rowButton("controller-2612011430"))).toBe(true);
-    expect(screen.queryByRole("button", { name: /Open Controller|Replace Controller|Create Controller/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("form", { name: "New controller" })).not.toBeInTheDocument();
   });
 
-  it("model picker defaults to the controller persona's model", async () => {
+  it("with nothing selected the thread pane points at New controller", () => {
+    renderScreen(swarms());
+    expect(screen.getByText("Select a session, or New controller to start one.")).toBeInTheDocument();
+  });
+
+  it("selecting it opens a session-like view: title, status, model picker, guidance and the message box", async () => {
     vi.mocked(api.getPersonas).mockResolvedValue([
       { id: "builder", name: "Builder", model: "claude-haiku-5-5", definition: "", locked: false },
       { id: "controller", name: "Controller", model: "claude-sonnet-5-5", definition: "", locked: true },
     ]);
     renderScreen(swarms());
-    await vi.waitFor(() => expect(within(form()).getByRole("combobox", { name: "Model" })).toHaveTextContent("Sonnet 5.5 · claude-sonnet-5-5"));
+    await openNew();
+    expect(window.location.hash).toBe("#/sessions/new");
+    expect(newRow()).toHaveAttribute("aria-current", "true");
+    const thread = screen.getByRole("region", { name: "Conversation" });
+    expect(within(thread).getByText("Not started")).toBeInTheDocument();
+    expect(within(thread).getByText("Your message becomes this controller's instructions. It plans the work and starts the sessions it needs.")).toBeInTheDocument();
+    await vi.waitFor(() => expect(within(thread).getByRole("combobox", { name: "Model" })).toHaveTextContent("Sonnet 5.5 · claude-sonnet-5-5"));
+    expect(box()).toBeInTheDocument();
+    expect(within(thread).getByRole("separator", { name: "Resize message box" })).toBeInTheDocument();
+    // Launches can't carry files.
+    expect(within(thread).queryByRole("button", { name: /Attach/ })).not.toBeInTheDocument();
+    const details = screen.getByRole("complementary", { name: "Session details" });
+    expect(within(details).getByText("Controller")).toBeInTheDocument();
+    await vi.waitFor(() => expect(within(details).getByText("claude-sonnet-5-5")).toBeInTheDocument());
+    expect(within(details).queryByText("Estimated cost")).not.toBeInTheDocument();
+    // "new" is not a session: it is not remembered as the last one viewed.
+    expect(localStorage.getItem("fyrd.lastSession")).toBeNull();
   });
 
-  it("Send posts model and instructions, clears the form and shows a starting row", async () => {
+  it("Send launches with the chosen model, clears the box and shows a starting row and line", async () => {
     vi.mocked(api.getPersonas).mockResolvedValue([{ id: "controller", name: "Controller", model: "claude-opus-5-5", definition: "", locked: true }]);
     vi.mocked(api.launchController).mockResolvedValue({ pendingId: "launch_x", name: "controller-2612011500" });
     const onChanged = renderScreen(swarms());
     await vi.waitFor(() => expect(api.getPersonas).toHaveBeenCalled());
-    const send = within(form()).getByRole("button", { name: "Send new controller" });
-    expect(send).toBeDisabled();
-    await userEvent.type(within(form()).getByLabelText("Instructions"), "Ship the docs{Enter}Then tidy up");
-    await userEvent.click(send);
+    await openNew();
+    await userEvent.type(box(), "Ship the docs{Shift>}{Enter}{/Shift}Then tidy up{Enter}");
     expect(api.launchController).toHaveBeenCalledWith("claude-opus-5-5", "Ship the docs\nThen tidy up");
-    expect(within(form()).getByLabelText("Instructions")).toHaveValue("");
+    await vi.waitFor(() => expect(box()).toHaveValue(""));
     const starting = within(screen.getByRole("list", { name: "Starting controllers" })).getByRole("listitem");
     expect(starting).toHaveTextContent("controller-2612011500");
     expect(starting).toHaveTextContent("Ship the docs");
     expect(starting).toHaveTextContent("starting…");
+    expect(screen.getByText("Starting controller-2612011500; it opens here when it's ready.")).toBeInTheDocument();
     expect(onChanged).toHaveBeenCalled();
   });
 
-  it('Send at the cap shows the server\'s "N/cap sessions live" text', async () => {
+  it('Send at the cap shows the server\'s "N/cap sessions live" text in the thread pane and keeps the text', async () => {
     vi.mocked(api.launchController).mockRejectedValue(Object.assign(new Error("20/20 sessions live"), { status: 409 }));
     renderScreen(swarms());
-    await userEvent.type(within(form()).getByLabelText("Instructions"), "One more");
-    await userEvent.click(within(form()).getByRole("button", { name: "Send new controller" }));
-    expect(await within(form()).findByRole("alert")).toHaveTextContent("20/20 sessions live");
+    await openNew();
+    await userEvent.type(box(), "One more{Enter}");
+    const thread = screen.getByRole("region", { name: "Conversation" });
+    expect(await within(thread).findByRole("alert")).toHaveTextContent("20/20 sessions live");
     // The owner's words stay, to send again later.
-    expect(within(form()).getByLabelText("Instructions")).toHaveValue("One more");
+    await vi.waitFor(() => expect(box()).toHaveValue("One more"));
     expect(screen.queryByRole("list", { name: "Starting controllers" })).not.toBeInTheDocument();
+  });
+
+  it("opens the new controller's session once a poll lists it", async () => {
+    vi.mocked(api.launchController).mockResolvedValue({ pendingId: "launch_x", name: "controller-2612011500" });
+    const onChanged = vi.fn();
+    const { rerender } = render(<Routed state={swarms()} onChanged={onChanged} />);
+    await openNew();
+    await userEvent.type(box(), "Ship it{Enter}");
+    await screen.findByText(/it opens here when it's ready/);
+    const next = swarms();
+    rerender(<Routed state={{ ...next, sessions: [...next.sessions, session({ id: "session_new", title: "controller-2612011500", role: "controller" })] }} onChanged={onChanged} />);
+    await vi.waitFor(() => expect(window.location.hash).toBe("#/sessions/session_new"));
+    expect(await screen.findByRole("heading", { name: "controller-2612011500" })).toBeInTheDocument();
   });
 
   it("a launch from the server shows as starting until its session is listed", () => {
@@ -514,7 +556,7 @@ it("every controller row is sendable under a fyrd block", async () => {
 
 it("a controller's cost says it has no spend limit", async () => {
   renderScreen(withCost({ exempt: true }, true));
-  await userEvent.click(screen.getAllByRole("button", { name: /controller/ }).find((b) => b.className.includes("row-btn"))!);
+  await userEvent.click(screen.getAllByRole("button", { name: /^(?!New controller).*controller/ }).find((b) => b.className.includes("row-btn"))!);
   expect(screen.getByText("This controller has no spend limit")).toBeInTheDocument();
   expect(screen.queryByText("Controller · limit not enforced")).not.toBeInTheDocument();
 });
@@ -536,10 +578,10 @@ it("search filters by name", async () => {
   expect(screen.getByText("No sessions match that search.")).toBeInTheDocument();
 });
 
-it("list order: form, search, the controller, then the unassigned sessions", () => {
+it("list order: New controller, search, the controller, then the unassigned sessions", () => {
   renderScreen(two());
   const pane = screen.getByRole("complementary", { name: "Session list" });
-  const ctlRow = screen.getByRole("button", { name: /^(?!Export|Archive|Collapse|Expand|Send).*controller/ }).closest("li")!;
+  const ctlRow = screen.getByRole("button", { name: /^(?!Export|Archive|Collapse|Expand|Send|New controller).*controller/ }).closest("li")!;
   expect(pane).toContainElement(ctlRow);
   expect(ctlRow).toContainElement(screen.getByRole("button", { name: "Archive controller" }));
   const search = screen.getByLabelText("Search sessions");
@@ -552,7 +594,7 @@ it("list order: form, search, the controller, then the unassigned sessions", () 
 it("a search that matches no controller or child hides that controller", async () => {
   renderScreen(two());
   await userEvent.type(screen.getByLabelText("Search sessions"), "beta");
-  expect(screen.queryByRole("button", { name: /^(?!Export|Archive|Collapse|Expand|Send).*controller/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^(?!Export|Archive|Collapse|Expand|Send|New controller).*controller/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /^(?!Archive|Rename|Export|Move).*alpha-1/ })).not.toBeInTheDocument();
 });
 
@@ -620,7 +662,7 @@ it("a remembered session that no longer exists is ignored", () => {
   localStorage.setItem("fyrd.lastSession", "gone");
   window.location.hash = "#/sessions";
   renderScreen(two());
-  expect(screen.getByText("Select a session to see its details.")).toBeInTheDocument();
+  expect(screen.getByText("Select a session, or New controller to start one.")).toBeInTheDocument();
   expect(window.location.hash).toBe("#/sessions");
 });
 
@@ -855,7 +897,7 @@ it("session rows no longer show a role line", () => {
   renderScreen(two());
   const row = screen.getByRole("button", { name: /^(?!Archive|Rename|Export|Move).*alpha-1/ });
   expect(within(row).queryByText("builder")).not.toBeInTheDocument();
-  const ctl = screen.getByRole("button", { name: /^(?!Archive|Rename|Export|Move|Collapse|Expand|Send).*controller/ });
+  const ctl = screen.getByRole("button", { name: /^(?!Archive|Rename|Export|Move|Collapse|Expand|Send|New controller).*controller/ });
   expect(within(ctl).queryByText("Controller")).not.toBeInTheDocument();
 });
 

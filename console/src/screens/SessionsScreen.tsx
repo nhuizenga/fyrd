@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Alert, Button, Chip, ProgressBar, SearchField, Text, TextField } from "@servicetitan/anvil2";
+import { Alert, Button, Chip, Icon, ProgressBar, SearchField, SelectFieldSync, Text, TextField } from "@servicetitan/anvil2";
+import AddIcon from "@servicetitan/anvil2/assets/icons/material/round/add.svg?react";
 import TrashIcon from "@servicetitan/anvil2/assets/icons/material/round/delete_outline.svg?react";
 import EditIcon from "@servicetitan/anvil2/assets/icons/material/round/edit.svg?react";
 import DownloadIcon from "@servicetitan/anvil2/assets/icons/material/round/download.svg?react";
 import RobotIcon from "@servicetitan/anvil2/assets/icons/material/round/smart_toy.svg?react";
 import * as api from "../api";
-import NewControllerForm, { type Launched } from "../components/NewControllerForm";
 import ColumnDivider from "../components/ColumnDivider";
 import AddRepo from "../components/AddRepo";
 import ScrollIntoView from "../components/ScrollIntoView";
@@ -39,6 +39,20 @@ const SIDE_DEFAULT = 280;
 /** Collapsed controller ids, plus "standing" and "unassigned" for those groups. */
 const COLLAPSED_KEY = "fyrd.swarms.collapsed";
 const PAUSED_TEXT = "Sending is paused until midnight except for controllers";
+/**
+ * The route id (`#/sessions/new`) of the New controller view: a session not started yet. Real session ids start with
+ * `session_`, so it can't name one.
+ */
+const NEW_CONTROLLER_ID = "new";
+/** The New controller message box's draft key. */
+const NEW_CONTROLLER_DRAFT = "new-controller";
+
+interface Launched {
+  pendingId: string;
+  name: string;
+  model: string;
+  summary: string;
+}
 
 const readCollapsed = (): string[] => {
   try {
@@ -84,6 +98,7 @@ const FOLLOW_SLACK = 48;
 export default function SessionsScreen({ state, onChanged, routeId }: ScreenProps) {
   const [search, setSearch] = useState("");
   const selectedId = routeId ?? null;
+  const isNew = selectedId === NEW_CONTROLLER_ID;
   const [composerHeight, setComposerHeight] = useState(() => {
     const n = Number(readStored(COMPOSER_KEY));
     return n >= COMPOSER_MIN && n <= COMPOSER_MAX ? n : COMPOSER_DEFAULT;
@@ -126,8 +141,16 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
     writeStored(COLLAPSED_KEY, JSON.stringify(next));
     return next;
   });
-  // The new-controller form defaults to the controller persona's model.
+  // The New controller view's model defaults to the controller persona's model.
   const [controllerModel, setControllerModel] = useState(MODEL_OPTIONS[0].id);
+  // Null until the owner picks one, so the persona's model can still arrive after the first render.
+  const [pickedModel, setPickedModel] = useState<string | null>(null);
+  const newModel = pickedModel ?? controllerModel;
+  const modelOptions = newModel && !MODEL_OPTIONS.some((o) => o.id === newModel) ? [...MODEL_OPTIONS, { id: newModel, label: newModel }] : MODEL_OPTIONS;
+  const [launching, setLaunching] = useState(false);
+  const [launchError, setLaunchError] = useState<string | null>(null);
+  // The latest launch sent from the New controller view: its session opens there once a poll lists it.
+  const [awaiting, setAwaiting] = useState<string | null>(null);
   useEffect(() => {
     void (async () => {
       try {
@@ -138,7 +161,7 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
   }, []);
   // Launches sent from this page, shown as starting… until the server's state lists them.
   const [sentLaunches, setSentLaunches] = useState<ControllerLaunch[]>([]);
-  const transcript = useTranscript(selectedId);
+  const transcript = useTranscript(isNew ? null : selectedId);
   // Optimistic messages show until the transcript has their echo: a newer user item (seq above the newest one loaded
   // at send time) with the same whitespace-normalised text, or, once the server has accepted the message, any such
   // item at all (the server may wrap or rewrite the text). Each item answers one message only. When nothing was
@@ -181,6 +204,32 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
     setSentLaunches((x) => [...x, { ...l, startedAt: new Date().toISOString(), sessionId: null, error: null, done: false }]);
     void onChanged();
   };
+  // The New controller view's send: the message becomes the controller's instructions. A refusal (the session cap's
+  // "N/cap sessions live", a bad model) shows in the thread pane, and the box gets the text back.
+  const launchSend = async (text: string): Promise<boolean> => {
+    if (!newModel) return false;
+    setLaunching(true);
+    setLaunchError(null);
+    try {
+      const r = await api.launchController(newModel, text);
+      setAwaiting(r.name);
+      onLaunched({ pendingId: r.pendingId, name: r.name, model: newModel, summary: text.split("\n")[0].trim() });
+      return true;
+    } catch (e) {
+      setLaunchError(e instanceof Error ? e.message : String(e));
+      return false;
+    } finally {
+      setLaunching(false);
+    }
+  };
+  // Once a poll lists the launched session, open it, if the owner is still on the New controller view.
+  const launchedId = awaiting ? all.find((s) => s.title === awaiting)?.id : undefined;
+  useEffect(() => {
+    if (!launchedId) return;
+    setAwaiting(null);
+    if (isNew) navigate("sessions", launchedId);
+  }, [launchedId, isNew]);
+  const awaitingLaunch = awaiting ? [...serverLaunches, ...sentLaunches].find((l) => l.name === awaiting) : undefined;
   const dismissLaunch = (pendingId: string) =>
     run(async () => {
       try {
@@ -265,7 +314,8 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
   // `#/sessions` with no id reopens the session viewed last, once the list shows it still exists.
   useEffect(() => {
     if (selectedId) {
-      rememberSession(selectedId);
+      // The New controller view is not a session: Back to `#/sessions` reopens the last real one.
+      if (selectedId !== NEW_CONTROLLER_ID) rememberSession(selectedId);
       return;
     }
     const last = lastSession();
@@ -567,6 +617,36 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
     </>
   ), { marker: needsInput(s.id) });
 
+  /** Drag (or arrow keys) to resize the message box; its height is shared by every session and New controller. */
+  const composerDivider = (
+    <div
+      className="composer-divider"
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label="Resize message box"
+      aria-valuemin={COMPOSER_MIN}
+      aria-valuemax={COMPOSER_MAX}
+      aria-valuenow={composerHeight}
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === "ArrowUp") { e.preventDefault(); resizeComposer(composerHeight + 24); }
+        if (e.key === "ArrowDown") { e.preventDefault(); resizeComposer(composerHeight - 24); }
+      }}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        const startY = e.clientY;
+        const startH = composerHeight;
+        const move = (ev: PointerEvent) => resizeComposer(startH + (startY - ev.clientY));
+        const up = () => {
+          window.removeEventListener("pointermove", move);
+          window.removeEventListener("pointerup", up);
+        };
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", up);
+      }}
+    />
+  );
+
   return (
     <div className="sessions">
       <div className="sessions-top">
@@ -579,10 +659,20 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
       </div>
       <div className="sessions-grid" style={{ "--list-w": `${listWidth}px`, "--attrs-w": `${attrsWidth}px` } as React.CSSProperties}>
         <aside className="pane pane-list" aria-label="Session list">
-          <NewControllerForm defaultModel={controllerModel} onLaunched={onLaunched} />
+          <ul className="session-list new-controller-list">
+            <li className="session-item">
+              <button type="button" className="row-btn session-row new-controller-row" aria-current={isNew} onClick={() => navigate("sessions", NEW_CONTROLLER_ID)}>
+                <span className="status-icon" aria-hidden="true"><Icon svg={AddIcon} size="small" color="var(--a2-foreground-color-primary)" /></span>
+                <span className="session-row-text">
+                  <span className="session-row-head"><span className="session-row-title">New controller</span></span>
+                  <span className="session-row-summary">Start a new swarm</span>
+                </span>
+              </button>
+            </li>
+          </ul>
           <SearchField aria-label="Search sessions" placeholder="Search sessions" value={search} onChange={(e) => setSearch(e.target.value)} onClear={() => setSearch("")} />
           {tree.starting.length + tree.swarms.length + tree.standing.length + tree.unassigned.length === 0 && (
-            <Text subdued size="small">{q ? "No sessions match that search." : "No sessions yet. Send a new controller above."}</Text>
+            <Text subdued size="small">{q ? "No sessions match that search." : "No sessions yet. Start one with New controller above."}</Text>
           )}
           {confirmArchive && (() => {
             const n = isController(confirmArchive) ? childCount(confirmArchive.id) : 0;
@@ -687,8 +777,48 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
         </aside>
         <ColumnDivider label="Resize session list" width={listWidth} min={SIDE_MIN} max={SIDE_MAX} direction={1} onChange={resizeList} />
         <section className="pane pane-thread" aria-label="Conversation">
-          {!selected ? (
-            <Text subdued>Select a session to see its details.</Text>
+          {isNew ? (
+            <>
+              <div className="thread-head">
+                <div>
+                  <Text variant="headline" el="h3" size="medium">New controller</Text>
+                  <span className="thread-status"><Text size="small" subdued>{awaiting ? "Starting" : "Not started"}</Text></span>
+                </div>
+                <div className="thread-head-model">
+                  <SelectFieldSync
+                    label="Model"
+                    hideLabel
+                    disableSearch
+                    disableClearButton
+                    options={modelOptions}
+                    value={modelOptions.find((o) => o.id === newModel) ?? null}
+                    onSelectedOptionChange={(o) => o && setPickedModel(String(o.id))}
+                  />
+                </div>
+              </div>
+              {launchError && <Alert status="danger" title={launchError} role="alert" />}
+              <div className="thread-log" role="log" aria-label="Messages">
+                <div className="thread-items">
+                  <Text subdued>Your message becomes this controller's instructions. It plans the work and starts the sessions it needs.</Text>
+                  {awaiting && (awaitingLaunch?.error
+                    ? <Alert status="danger" title={`${awaiting} didn't start: ${awaitingLaunch.error}`} role="alert" />
+                    : <Text subdued size="small" role="status">Starting {awaiting}; it opens here when it's ready.</Text>)}
+                </div>
+              </div>
+              {composerDivider}
+              <Composer
+                key={NEW_CONTROLLER_DRAFT}
+                sessionId={NEW_CONTROLLER_DRAFT}
+                label="Message a new controller"
+                allowAttachments={false}
+                sending={launching}
+                blocked={null}
+                height={composerHeight}
+                onSend={launchSend}
+              />
+            </>
+          ) : !selected ? (
+            <Text subdued>Select a session, or New controller to start one.</Text>
           ) : (
             <>
               <div className="thread-head">
@@ -745,32 +875,7 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
                 />
                 </div>
               </div>
-              <div
-                className="composer-divider"
-                role="separator"
-                aria-orientation="horizontal"
-                aria-label="Resize message box"
-                aria-valuemin={COMPOSER_MIN}
-                aria-valuemax={COMPOSER_MAX}
-                aria-valuenow={composerHeight}
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowUp") { e.preventDefault(); resizeComposer(composerHeight + 24); }
-                  if (e.key === "ArrowDown") { e.preventDefault(); resizeComposer(composerHeight - 24); }
-                }}
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  const startY = e.clientY;
-                  const startH = composerHeight;
-                  const move = (ev: PointerEvent) => resizeComposer(startH + (startY - ev.clientY));
-                  const up = () => {
-                    window.removeEventListener("pointermove", move);
-                    window.removeEventListener("pointerup", up);
-                  };
-                  window.addEventListener("pointermove", move);
-                  window.addEventListener("pointerup", up);
-                }}
-              />
+              {composerDivider}
               <Composer
                 key={selected.id}
                 sessionId={selected.id}
@@ -785,6 +890,15 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
         </section>
         <ColumnDivider className="column-divider-attrs" label="Resize session details" width={attrsWidth} min={SIDE_MIN} max={SIDE_MAX} direction={-1} onChange={resizeAttrs} />
         <aside className="pane pane-attrs" aria-label="Session details">
+          {isNew && (
+            <>
+              <Text variant="headline" el="h4" size="small">Details</Text>
+              <dl className="details">
+                <dt>Role</dt><dd>Controller</dd>
+                <dt>Model</dt><dd>{newModel}</dd>
+              </dl>
+            </>
+          )}
           {selected && (() => {
             const repos = selected.repos?.length ? selected.repos : selected.repo ? [selected.repo] : [];
             const branches = selected.branches?.length ? selected.branches : selected.branch ? [selected.branch] : [];
