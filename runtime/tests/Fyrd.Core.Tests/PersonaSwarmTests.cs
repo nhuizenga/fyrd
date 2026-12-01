@@ -171,7 +171,7 @@ public sealed class PersonaSwarmTests : IDisposable
             Assert.Contains(s, d, StringComparison.Ordinal);
         foreach (var lens in new[] { "correctness", "conventions", "security", "error-handling", "tests", "docs", "simplicity", "data-modeling", "coverage", "feasibility", "testability", "sequencing", "risk", "consistency" })
             Assert.Contains($"**{lens}**", d, StringComparison.Ordinal);
-        foreach (var s in new[] { "under **80**", "at most **5** per review", "**Verify**", "**Finder rules**", "**Verifier rules**", "Keep only the findings a verifier `confirmed`", "Return `rejected` with the reason", "at most 8 at a time", "On a re-review, run The pipeline" })
+        foreach (var s in new[] { "under **80**", "at most **5** per review", "**Verify**", "**Finder rules**", "**Verifier rules**", "Keep only the findings a verifier `confirmed`", "Return `rejected` with the reason", "Return `confirmed` only if", "at most 8 at a time", "On a re-review, run The pipeline" })
             Assert.Contains(s, d, StringComparison.Ordinal);
         Assert.DoesNotContain("up to three workers", d, StringComparison.Ordinal);
         Assert.DoesNotContain("Start a worker `review:", d, StringComparison.Ordinal);

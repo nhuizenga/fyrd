@@ -71,7 +71,7 @@ public sealed class SessionSkillSeedTests(ITestOutputHelper output) : IDisposabl
 
     /// <summary>A description opens with the name of the section the skill holds (the persona refers to it by that name) and says when to load it.</summary>
     [Theory]
-    [InlineData("review-data-modeling", "Review data modeling", "Use when your brief asks for them, as a Builder's step 7 does for a diff that touches a dbt project")]
+    [InlineData("review-data-modeling", "Review data modeling", "Use when your brief asks for them, as a Builder's step 6 does for a diff that touches a dbt project")]
     [InlineData("stacked-pull-requests", "Stacked pull requests", "more than one pull request")]
     [InlineData("validate-dbt", "Validate dbt", "before you start or request a warehouse build")]
     public void EachDescription_NamesItsSection_AndSaysWhenToLoadIt(string name, string section, string when)
@@ -110,9 +110,9 @@ public sealed class SessionSkillSeedTests(ITestOutputHelper output) : IDisposabl
     }
 
     /// <summary>
-    /// Review data modeling is run by a Reviewer subagent, which loads the skill itself: the Builder's step 7 briefs it to
+    /// Review data modeling is run by a Reviewer subagent, which loads the skill itself: the Builder's step 6 briefs it to
     /// (and the re-reviewer, on such a diff). A subagent that can't load the skill never reads a rule inside it, so the
-    /// Builder's step 7, not the skill, says what to report then.
+    /// Builder's step 6, not the skill, says what to report then.
     /// </summary>
     [Fact]
     public void ReviewDataModeling_IsLoadedByTheReviewerSubagent_AsTheBuildersBriefSays()
