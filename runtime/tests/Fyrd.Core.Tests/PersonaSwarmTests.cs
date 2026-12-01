@@ -227,4 +227,59 @@ public sealed class PersonaSwarmTests : IDisposable
         Assert.DoesNotContain("The Controller won't recycle you", d, StringComparison.Ordinal);
         Assert.True(Peasants.Contains(id));
     }
+
+    [Theory]
+    [InlineData("builder")]
+    [InlineData("researcher")]
+    [InlineData("reviewer")]
+    [InlineData("validator")]
+    [InlineData("monitor")]
+    [InlineData("investigator")]
+    [InlineData("tuner")]
+    public void Peasant_SameTypeSubagentsOnly_OthersThroughController(string id)
+    {
+        var d = Def(id);
+        Assert.Contains("your controller", d, StringComparison.Ordinal);
+        Assert.Contains("- **Same type only.** Every subagent you start is a worker of your own role, briefed as above. Never run any other persona", d, StringComparison.Ordinal);
+        foreach (var gone in new[] { "Investigator subagent", "Reviewer subagent", "Validator subagent", "# Persona subagents", "# As a subagent", "Load the fyrd:", "acting as its " })
+            Assert.DoesNotContain(gone, d, StringComparison.Ordinal);
+        Assert.DoesNotContain("The Fyrd Controller started you", d, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Researcher_AsksItsControllerForAPlanReviewer()
+    {
+        var d = Def("researcher");
+        Assert.Contains("6. **Review the plan.** Ask your controller `Need a reviewer for the plan <link>`", d, StringComparison.Ordinal);
+        Assert.Contains("ask the same Reviewer to review the revised plan again", d, StringComparison.Ordinal);
+        Assert.Contains("`Publish unreviewed` or `Stop`", d, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Monitor_AsksItsControllerForAnInvestigator_AndIsStanding()
+    {
+        var d = Def("monitor");
+        Assert.Contains("`Need an investigator for <check or message>`", d, StringComparison.Ordinal);
+        Assert.Contains("You are a standing session (tagged `fyrd-parent-none`)", d, StringComparison.Ordinal);
+        Assert.Contains("If your controller is gone", d, StringComparison.Ordinal);
+        Assert.DoesNotContain("The Controller tears you down", d, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Tuner_IsStanding_AndEndsOnlyByItsTeardown()
+    {
+        var d = Def("tuner");
+        Assert.Contains("You run as one standing session (tagged `fyrd-parent-none`, outside every swarm)", d, StringComparison.Ordinal);
+        Assert.Contains("you end only that way", d, StringComparison.Ordinal);
+        Assert.DoesNotContain("The Controller tears you down", d, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Investigator_ReportsToThePeerItWasIntroducedTo()
+    {
+        var d = Def("investigator");
+        Assert.Contains("# For a peer", d, StringComparison.Ordinal);
+        Assert.Contains("send your findings, in the format above, to that peer with `mcp__claude-code-remote__send_message`", d, StringComparison.Ordinal);
+        Assert.Contains("send your controller one line: `Done: <failure> investigated`", d, StringComparison.Ordinal);
+    }
 }

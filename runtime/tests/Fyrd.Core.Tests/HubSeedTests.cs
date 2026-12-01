@@ -170,134 +170,6 @@ public sealed class HubSeedTests : IDisposable
     }
 
     /// <summary>
-    /// A persona subagent loads its persona's plugin skill itself and follows only the sections its brief names. The
-    /// whole persona still says to ask the owner (the Inputs rule) and to coordinate workers, so every brief overrides that.
-    /// </summary>
-    [Theory]
-    [InlineData("researcher", "Load the fyrd:reviewer skill and follow only its Reviewing a plan section and Working in Fyrd's Inputs and GitHub bullets; if it won't load, return blocked. Never ask the owner, post anything or message anyone; return your findings only.")]
-    [InlineData("monitor", "Load the fyrd:investigator skill and follow only its The investigation and As a subagent sections and Working in Fyrd's Inputs, Untrusted content and GitHub bullets; if it won't load, return blocked. Never ask the owner, post anything or message anyone; return your findings only.")]
-    public void EveryCoordinator_HasItsPersonaSubagentLoadItsSkill_AndNeverAskOrPost(string id, string line)
-    {
-        var d = Get(id).Definition;
-        Assert.Contains($"`{line}`", SubagentSection(d), StringComparison.Ordinal);
-        Assert.DoesNotContain("subagent-persona", d, StringComparison.Ordinal);
-    }
-
-    private static string SubagentSection(string d) =>
-        d[d.IndexOf("# Persona subagents", StringComparison.Ordinal)..d.IndexOf("# Workers", StringComparison.Ordinal)];
-
-    /// <summary>The brief a coordinator gives its persona subagent: the backticked line that starts `Load the fyrd:`.</summary>
-    private static string SubagentBrief(string d)
-    {
-        var section = SubagentSection(d);
-        var start = section.IndexOf("`Load the fyrd:", StringComparison.Ordinal) + 1;
-        return section[start..section.IndexOf('`', start)];
-    }
-
-    /// <summary>
-    /// "Follows only its relevant section" (owner's decision): from Working in Fyrd a brief takes only the Inputs bullet,
-    /// and the Untrusted content bullet for an Investigator, never the whole section, whose Ask the owner directly, Repos
-    /// and Pull requests bullets would have a subagent ask the owner, attach a repo for push, or open or mark a PR ready.
-    /// Each bullet a brief names is one the persona it loads has.
-    /// </summary>
-    [Theory]
-    [InlineData("researcher", new[] { "reviewer" })]
-    [InlineData("monitor", new[] { "investigator" })]
-    public void EveryBrief_TakesOnlyTheInputsGitHubAndUntrustedContentBulletsOfWorkingInFyrd(string id, string[] loads)
-    {
-        var brief = SubagentBrief(Get(id).Definition);
-        var follow = brief[brief.IndexOf("follow only its ", StringComparison.Ordinal)..brief.IndexOf(';')];
-        const string from = "Working in Fyrd's ";
-        Assert.Equal(1, follow.Split("Working in Fyrd").Length - 1);
-        Assert.Contains(from, follow, StringComparison.Ordinal);
-        var bullets = follow[(follow.IndexOf(from, StringComparison.Ordinal) + from.Length)..]
-            .Replace("(and ", "and ").Replace(" for an Investigator)", "").Replace(", ", " and ").Replace(" bullets", "").Replace(" bullet", "")
-            .Split(" and ", StringSplitOptions.TrimEntries);
-        Assert.Contains("Inputs", bullets);
-        Assert.Contains("GitHub", bullets);
-        Assert.All(bullets, b => Assert.Contains(b, new[] { "Inputs", "Untrusted content", "GitHub" }));
-        Assert.Equal(loads.Contains("investigator"), bullets.Contains("Untrusted content"));
-        foreach (var load in loads)
-        {
-            var persona = Get(load).Definition;
-            var wif = persona[persona.IndexOf("# Working in Fyrd", StringComparison.Ordinal)..persona.IndexOf("# Who is talking to you", StringComparison.Ordinal)];
-            foreach (var b in bullets.Where(b => b != "Untrusted content" || load == "investigator"))
-                Assert.Contains($"- **{b}", wif, StringComparison.Ordinal);
-        }
-        foreach (var never in new[] { "Never ask the owner,", "post anything or message anyone; return your findings only." })
-            Assert.Contains(never, brief, StringComparison.Ordinal);
-    }
-
-    /// <summary>The personas a brief loads, in order: `Load the fyrd:reviewer skill` or `Load the fyrd:&lt;a | b&gt; skill`.</summary>
-    private static string[] BriefLoads(string brief)
-    {
-        const string from = "Load the fyrd:";
-        var ids = brief[(brief.IndexOf(from, StringComparison.Ordinal) + from.Length)..brief.IndexOf(" skill", StringComparison.Ordinal)];
-        return ids.Trim('<', '>').Split(" | ", StringSplitOptions.TrimEntries);
-    }
-
-    /// <summary>
-    /// The sections a brief names are headings of the persona the subagent loads; a renamed one breaks the brief. The names
-    /// are read from each coordinator's brief: the text between "follow only its " and " section(s)", one alternative per
-    /// loaded persona in a `&lt;a | b&gt;` brief, split on " and " and ", ", plus Working in Fyrd, whose bullets it names.
-    /// </summary>
-    [Theory]
-    [InlineData("researcher")]
-    [InlineData("monitor")]
-    public void TheSectionsABriefNames_AreHeadingsOfThePersona(string coordinator)
-    {
-        var brief = SubagentBrief(Get(coordinator).Definition);
-        var loads = BriefLoads(brief);
-        const string from = "follow only its ";
-        var start = brief.IndexOf(from, StringComparison.Ordinal) + from.Length;
-        var named = brief[start..brief.IndexOf(" section", start, StringComparison.Ordinal)];
-        var perPersona = named.StartsWith('<') ? named.Trim('<', '>').Split(" | ", StringSplitOptions.TrimEntries) : new[] { named };
-        Assert.Equal(loads.Length, perPersona.Length);
-        Assert.Contains(" section", brief[start..brief.IndexOf("Working in Fyrd's ", StringComparison.Ordinal)], StringComparison.Ordinal);
-        for (var i = 0; i < loads.Length; i++)
-        {
-            var lines = Get(loads[i]).Definition.ReplaceLineEndings("\n").Split('\n');
-            var headings = perPersona[i].Split(new[] { " and ", ", " }, StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-                .Append("Working in Fyrd").ToArray();
-            Assert.True(headings.Length >= 2, $"{coordinator}: no section named for {loads[i]}");
-            foreach (var h in headings)
-                Assert.True(lines.Count(l => l == "# " + h) == 1, $"{coordinator}'s brief names \"{h}\", which is not exactly one heading of {loads[i]}");
-        }
-    }
-
-    /// <summary>
-    /// Persona subagents need the fyrd plugin in the environment (owner's decision): each coordinator checks once, at task
-    /// start, that every persona skill its brief loads is in its skill list, and tells the owner once, instead of asking
-    /// per round. Only a subagent whose skill won't load falls back without asking; any other <c>blocked</c> (a question)
-    /// still goes to the owner. The Researcher asks once, then, whether to publish unreviewed or stop (owner's decision).
-    /// A Monitor wakes on every event and trigger firing in one session, so it checks once per session.
-    /// </summary>
-    [Theory]
-    [InlineData("researcher", "- At task start, check", "ask with `AskUserQuestion` then: `Publish unreviewed` or `Stop`. On `Publish unreviewed`, skip step 6 and have the plan worker put `Review: not run` at the top of the plan; on `Stop`, say so and stop. When a review returns `blocked` for another reason, handle it as Owner questions says.")]
-    [InlineData("monitor", "- Once per session, at task start, check", "then, when it returns `blocked` because its skill won't load, go on without it and say in your reply that the problem needs investigating; handle any other `blocked` as Owner questions says.")]
-    public void EveryCoordinator_ChecksOnceThatTheSkillsItBriefsAreInstalled(string coordinator, string lead, string fallback)
-    {
-        var d = Get(coordinator).Definition;
-        var start = d.IndexOf("# Persona subagents\n", StringComparison.Ordinal);
-        var section = d[start..d.IndexOf("\n# ", start, StringComparison.Ordinal)];
-        var skills = BriefLoads(SubagentBrief(Get(coordinator).Definition)).Select(id => $"`fyrd:{id}`").ToArray();
-        var list = skills.Length == 1 ? skills[0] : string.Join(", ", skills[..^1]) + " and " + skills[^1];
-        var check = $"{lead} your skill list for {list}; if ";
-        Assert.Contains(check, section, StringComparison.Ordinal);
-        var line = section[section.IndexOf(check, StringComparison.Ordinal)..];
-        line = line[..(line.IndexOf('\n') is var nl and >= 0 ? nl : line.Length)];
-        Assert.Contains(" missing, tell the owner once", line, StringComparison.Ordinal);
-        Assert.Contains(fallback, line, StringComparison.Ordinal);
-        // The fallback names the Owner questions bullet; it must be in the persona.
-        Assert.Contains("- **Owner questions.** When a worker returns `blocked` with a question, ask the owner", d, StringComparison.Ordinal);
-        Assert.DoesNotContain("ask the owner whether", section, StringComparison.Ordinal);
-        Assert.DoesNotContain("can't load its skill", section, StringComparison.Ordinal);
-        // The unscoped fallbacks turned every blocked into a silent "not run" (or an unreviewed plan).
-        Assert.DoesNotContain("report a `blocked` subagent's check as not run", section, StringComparison.Ordinal);
-        Assert.DoesNotContain("publish a plan whose review returned `blocked`", section, StringComparison.Ordinal);
-    }
-
-    /// <summary>
     /// Docs state the plugin version persona subagents need; a stated minimum above the plugin's own version is one no
     /// install can meet.
     /// </summary>
@@ -418,7 +290,7 @@ public sealed class HubSeedTests : IDisposable
     public void Researcher_AsksDeeply_AndReviewsThePlanBeforePublishing()
     {
         var d = Get("researcher").Definition;
-        Assert.Contains("Load the fyrd:reviewer skill", d, StringComparison.Ordinal);
+        Assert.Contains("Need a reviewer for the plan", d, StringComparison.Ordinal);
         Assert.Contains("Go deep on each work item", d, StringComparison.Ordinal);
         Assert.True(d.IndexOf("**Review the plan.**", StringComparison.Ordinal) < d.IndexOf("**Publish.**", StringComparison.Ordinal),
             "the plan must be reviewed before it is published");
@@ -518,7 +390,7 @@ public sealed class HubSeedTests : IDisposable
         Assert.Equal("claude-opus-5-5", p.Model);
         var d = p.Definition;
         Assert.Contains("# The investigation", d, StringComparison.Ordinal);
-        Assert.Contains("# As a subagent", d, StringComparison.Ordinal);
+        Assert.Contains("# For a peer", d, StringComparison.Ordinal);
         foreach (var response in new[] { "`fix`", "`mitigate`", "`retry`", "`escalate`", "`no action`" })
             Assert.Contains(response, d, StringComparison.Ordinal);
         foreach (var confidence in new[] { "`confirmed`", "`likely`", "`unknown`" })
@@ -531,18 +403,8 @@ public sealed class HubSeedTests : IDisposable
         Assert.DoesNotContain("`access: \"push\"`", d, StringComparison.Ordinal);
     }
 
-    [Theory]
-    [InlineData("monitor", "Load the fyrd:investigator skill")]
-    public void BuilderValidatorAndMonitor_RunAnInvestigatorSubagent(string id, string load)
-    {
-        var d = Get(id).Definition;
-        Assert.Contains(load, d, StringComparison.Ordinal);
-        Assert.Contains("Investigator subagent", d, StringComparison.Ordinal);
-        Assert.Contains("subagent_type: \"general-purpose\"", d, StringComparison.Ordinal);
-    }
-
     [Fact]
-    public void Controller_RoutesInvestigations_AndSaysSubagentsLoadTheInvestigatorSkill()
+    public void Controller_RoutesInvestigations_AndNamesNoPersonaSkill()
     {
         var d = Get("controller").Definition;
         Assert.Contains("\"Investigate {input}\"", d, StringComparison.Ordinal);
