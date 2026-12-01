@@ -10,10 +10,10 @@ export const notification = (o: Partial<HubNotification> = {}): HubNotification 
 });
 export const session = (o: Partial<HubSessionView> = {}): HubSessionView => ({
   id: "s1", title: "builder-ab12", role: "builder", status: "running", repo: null, branch: null,
-  createdAt: "2026-10-31T00:00:00Z", lastActivity: null, tags: ["fyrd-hub"], pullRequests: [], ...o,
+  createdAt: "2026-10-31T00:00:00Z", lastActivity: null, tags: ["fyrd-hub"], pullRequests: [], parentId: null, standing: false, ...o,
 });
 export const hubState = (o: Partial<HubState> = {}): HubState => ({
-  sessions: [], questions: [], signedOut: false, lastError: null, lastPollAt: null, controller: null, ...o,
+  sessions: [], questions: [], signedOut: false, lastError: null, lastPollAt: null, launches: [], ...o,
 });
 export const config = (o: Partial<FyrdConfig> = {}): FyrdConfig => ({
   sessionCap: 20, environmentId: null,

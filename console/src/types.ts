@@ -31,6 +31,26 @@ export interface HubSessionView {
   /** The peasant has a background worker running (tag `fyrd-workers-running`): it can look idle yet still be working. */
   workersRunning?: boolean;
   cost?: HubCostView | null;
+  /** The controller that owns this session (its `fyrd-parent-<id>` tag). Null for a controller, a standing session and an orphan. */
+  parentId: string | null;
+  /** A Tuner or Monitor kept outside every swarm (`fyrd-parent-none`, or a tuner/monitor with no parent tag). */
+  standing: boolean;
+  /** A controller's launch summary (the first line of its instructions; "" for a tag-only controller); null for other sessions. */
+  summary?: string | null;
+}
+
+/**
+ * A controller launch no poll has listed yet: *starting…* while `sessionId` and `error` are null, or failed (`error`) until
+ * the owner dismisses it. It drops off once a poll lists its session.
+ */
+export interface ControllerLaunch {
+  pendingId: string;
+  name: string;
+  summary: string;
+  model: string;
+  startedAt: string;
+  sessionId: string | null;
+  error: string | null;
 }
 
 /** One of a session's pull requests with live GitHub status (`GET /api/hub/sessions/{id}/pull-requests`). */
@@ -111,13 +131,6 @@ export interface HubNotification {
   at: string;
 }
 
-export interface ControllerInfo {
-  sessionId: string;
-  url: string;
-  /** Set when a create succeeded but couldn't archive the previous Controller. */
-  warning?: string | null;
-}
-
 /** Whether the server can talk to GitHub, and as whom. Never carries the token. */
 export interface GitHubStatus {
   configured: boolean;
@@ -146,7 +159,8 @@ export interface HubState {
   signedOut: boolean;
   lastError: string | null;
   lastPollAt: string | null;
-  controller: ControllerInfo | null;
+  /** Controller launches no poll has listed yet (absent from older servers). */
+  launches?: ControllerLaunch[];
   budget?: HubBudgetView | null;
   gitHub?: GitHubStatus;
   stackMerges?: StackMergeView[];

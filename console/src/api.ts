@@ -1,7 +1,7 @@
 import type {
   SecretName,
   SecretsView,
-  AnswerBody, ControllerInfo, FyrdConfig, HubCostView, HubMemory, HubPersona, HubState, MemoryEntry, MemoryScope, PendingMemoryEntry, PullRequestStatus,
+  AnswerBody, FyrdConfig, HubCostView, HubMemory, HubPersona, HubState, MemoryEntry, MemoryScope, PendingMemoryEntry, PullRequestStatus,
   SessionSkill, SessionSkillSetup,
 } from "./types";
 
@@ -33,12 +33,14 @@ export const removeSecret = (name: SecretName) => call<SecretsView>("DELETE", `/
 export const getSessionOrder = () => call<{ sessions: string[]; groups: string[] }>("GET", "/api/session-order");
 export const saveSessionOrder = (o: { sessions: string[]; groups: string[] }) => call<{ sessions: string[]; groups: string[] }>("PUT", "/api/session-order", o);
 export const getHubState = () => call<HubState>("GET", "/api/hub/state");
-/** The live Controller; rejects with status 404 when there is none. */
-export const openController = () => call<ControllerInfo>("POST", "/api/hub/controller");
-/** Creates a new Controller through the owner's claude CLI, with the whole opening prompt as its first turn. */
-export const createController = () => call<ControllerInfo>("POST", "/api/hub/controller/create");
-/** Archives the current Controller; the owner then creates a new one. */
-export const retireController = () => call<void>("POST", "/api/hub/controller/retire");
+/**
+ * Launches a controller in the background (`202`): it shows in the state's `launches` until a poll lists it. Rejects with
+ * status 409 and "N/cap sessions live" at the session cap, or 400 for a bad model or blank instructions.
+ */
+export const launchController = (model: string, instructions: string) =>
+  call<{ pendingId: string; name: string }>("POST", "/api/hub/controllers", { model, instructions });
+/** Forgets a failed launch (its error row). Rejects with 404 when it is unknown or still running. */
+export const dismissLaunch = (pendingId: string) => call<void>("POST", `/api/hub/controllers/launches/${enc(pendingId)}/dismiss`);
 /** `fileIds` are uploads from `uploadFile`; the text may be empty when files are attached. */
 export const sendMessage = (sessionId: string, text: string, fileIds?: string[]) =>
   call<void>("POST", `/api/hub/sessions/${enc(sessionId)}/message`, fileIds?.length ? { text, fileIds } : { text });
@@ -62,9 +64,9 @@ export const pause = (sessionId: string) => call<void>("POST", `/api/hub/session
 export const renameSession = (sessionId: string, title: string) =>
   call<void>("POST", `/api/hub/sessions/${enc(sessionId)}/rename`, { title });
 
-/** Archives a session (the trash button); it leaves the list on the next poll. */
 /** URL of a session's raw-event export (JSONL). A URL, not a `call`, because the browser handles the download. */
 export const exportUrl = (sessionId: string) => `/api/hub/sessions/${enc(sessionId)}/export`;
+/** Archives a session (the trash button); it leaves the list on the next poll. A controller takes its children with it. */
 export const archiveSession = (sessionId: string) => call<void>("POST", `/api/hub/sessions/${enc(sessionId)}/archive`);
 export const pullRequests = (sessionId: string) =>
   call<PullRequestStatus[]>("GET", `/api/hub/sessions/${enc(sessionId)}/pull-requests`);

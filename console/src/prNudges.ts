@@ -29,22 +29,32 @@ const failingNames = (st: PullRequestStatus): string => {
   return names.length > 0 ? names.join(", ") : "see the PR";
 };
 
+/** The session that owns a PR: its owning builder, else the first live non-controller session whose PRs include it. */
+export const owningSession = (url: string, head: string | undefined, sessions: HubSessionView[]): HubSessionView | null =>
+  owningBuilder(url, head, sessions)
+  ?? sessions.find((s) => s.role !== "controller" && s.status !== "archived" && s.pullRequests.includes(url))
+  ?? null;
+
+export const NO_CONTROLLER = "No controller for this PR";
+
 /**
  * The nudges that apply to a PR.
- * - Request validation: open, to the Controller.
- * - Request review: open and not a draft, to the Controller.
- * - Watch PR: open, to the Controller (asks first: it starts a paid session).
+ * - Request validation: open, to the owning session's controller (its `parentId`).
+ * - Request review: open and not a draft, to that controller.
+ * - Watch PR: open, to that controller (asks first: it starts a paid session).
  * - Fix failing checks: checks failing, or conflicting, to the owning Builder (hidden when there is none).
- * The Controller items are disabled with "No Controller" when there is no Controller.
+ * The controller items are disabled with "No controller for this PR" when the owning session has no live controller.
  */
-export function nudgesFor(
-  st: PullRequestStatus, sessions: HubSessionView[], controller: HubSessionView | null,
-): Nudge[] {
+export function nudgesFor(st: PullRequestStatus, sessions: HubSessionView[]): Nudge[] {
   if (st.state !== "open") return [];
   const out: Nudge[] = [];
   const base = st.base || "the repo's default branch";
+  const owner = owningSession(st.url, st.head, sessions);
+  const controller = owner?.parentId
+    ? sessions.find((s) => s.id === owner.parentId && s.role === "controller" && s.status !== "archived") ?? null
+    : null;
   const ctl = (n: Omit<Nudge, "to" | "disabledReason">): Nudge =>
-    controller ? { ...n, to: controller } : { ...n, to: null, disabledReason: "No Controller" };
+    controller ? { ...n, to: controller } : { ...n, to: null, disabledReason: NO_CONTROLLER };
   const builder = owningBuilder(st.url, st.head, sessions);
 
   out.push(ctl({
