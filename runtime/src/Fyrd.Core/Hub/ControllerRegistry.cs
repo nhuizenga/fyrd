@@ -16,6 +16,9 @@ public sealed record ControllerEntry(string SessionId, string Name, string Summa
 /// The controllers Fyrd launched, in <c>&lt;HubDir&gt;/controllers.json</c>. The poll fetches each by id when the tag
 /// listing misses it, and only a registered controller's children are archived when it goes. On first load the legacy
 /// singleton file <c>controller.json</c> is migrated into it once and deleted.
+/// <para>A file that can't be parsed is moved aside to <c>controllers.json.bad-&lt;timestamp&gt;</c> before the first write
+/// replaces it. One that can't be read (locked, no access) is never overwritten: each write retries the read and merges
+/// what it finds; until it can, the entries are kept in memory only.</para>
 /// </summary>
 public sealed partial class ControllerRegistry
 {
@@ -24,6 +27,8 @@ public sealed partial class ControllerRegistry
     private readonly string _file;
     private readonly object _lock = new();
     private List<ControllerEntry> _entries;
+    /// <summary>The file exists but couldn't be read: writing it would forget every controller in it.</summary>
+    private bool _unreadable;
 
     public ControllerRegistry(FyrdPaths paths)
     {
@@ -74,20 +79,56 @@ public sealed partial class ControllerRegistry
 
     private void Save(List<ControllerEntry> next)
     {
+        if (_unreadable)
+        {
+            // Retry the read; entries in the file this instance never saw are kept, the ones it wrote win.
+            var onDisk = Load();
+            if (_unreadable)
+            {
+                Console.Error.WriteLine($"fyrd: not writing unreadable '{_file}'; keeping controllers in memory until it can be read.");
+                _entries = next;
+                return;
+            }
+            next = onDisk.Where(e => next.All(n => n.SessionId != e.SessionId)).Concat(next).ToList();
+        }
         AtomicFile.Write(_file, JsonSerializer.Serialize(next, Json.Options));
         _entries = next;
     }
 
+    /// <summary>The file's entries; sets <see cref="_unreadable"/> when it exists but can't be read or moved aside.</summary>
     private List<ControllerEntry> Load()
     {
+        _unreadable = false;
+        if (!File.Exists(_file)) return [];
+        string text;
+        try { text = File.ReadAllText(_file); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Console.Error.WriteLine($"fyrd: could not read '{_file}': {e.Message}");
+            _unreadable = true;
+            return [];
+        }
         try
         {
-            if (File.Exists(_file))
-                return JsonSerializer.Deserialize<List<ControllerEntry>>(File.ReadAllText(_file), Json.Options)?
-                    .Where(e => e is not null && SessionIdRegex().IsMatch(e.SessionId ?? "")).ToList() ?? [];
+            return JsonSerializer.Deserialize<List<ControllerEntry>>(text, Json.Options)?
+                .Where(e => e is not null && SessionIdRegex().IsMatch(e.SessionId ?? "")).ToList() ?? [];
         }
-        catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException) { }
-        return [];
+        catch (JsonException e)
+        {
+            // Keep the damaged file for inspection instead of letting the next write silently replace it.
+            var aside = $"{_file}.bad-{DateTime.UtcNow:yyyyMMddHHmmssfff}";
+            try
+            {
+                File.Move(_file, aside);
+                Console.Error.WriteLine($"fyrd: moved unparseable '{_file}' to '{aside}': {e.Message}");
+            }
+            catch (Exception m) when (m is IOException or UnauthorizedAccessException)
+            {
+                Console.Error.WriteLine($"fyrd: could not move unparseable '{_file}' aside: {m.Message}");
+                _unreadable = true;
+            }
+            return [];
+        }
     }
 
     private sealed record LegacyState(string? SessionId);

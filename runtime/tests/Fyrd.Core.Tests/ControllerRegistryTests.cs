@@ -109,11 +109,52 @@ public sealed class ControllerRegistryTests : IDisposable
         Assert.Equal("s", new ControllerRegistry(_home.Paths).Get("session_a")!.Summary);
     }
 
+    private string File_ => Path.Combine(_home.Paths.HubDir, "controllers.json");
+
     [Fact]
-    public void CorruptRegistry_StartsEmpty()
+    public void CorruptRegistry_StartsEmpty_MovesTheBadFileAsideBeforeWriting()
     {
-        File.WriteAllText(Path.Combine(_home.Paths.HubDir, "controllers.json"), "[oops");
-        Assert.Empty(new ControllerRegistry(_home.Paths).List());
+        File.WriteAllText(File_, "[oops");
+        var r = new ControllerRegistry(_home.Paths);
+        Assert.Empty(r.List());
+
+        r.Upsert(new ControllerEntry("session_n", "n", "", T));
+
+        var bad = Assert.Single(Directory.GetFiles(_home.Paths.HubDir, "controllers.json.bad-*"));
+        Assert.Equal("[oops", File.ReadAllText(bad));
+        Assert.Equal(["session_n"], new ControllerRegistry(_home.Paths).List().Select(e => e.SessionId));
+    }
+
+    [Fact]
+    public void UnreadableRegistry_WriteDoesNotOverwriteIt()
+    {
+        new ControllerRegistry(_home.Paths).Upsert(new ControllerEntry("session_a", "a", "", T));
+        var before = File.ReadAllText(File_);
+        ControllerRegistry r;
+        using (var locked = new FileStream(File_, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            r = new ControllerRegistry(_home.Paths);
+            Assert.Empty(r.List());
+            r.Upsert(new ControllerEntry("session_b", "b", "", T));
+            Assert.True(r.Contains("session_b"));
+        }
+
+        Assert.Equal(before, File.ReadAllText(File_));
+        Assert.Empty(Directory.GetFiles(_home.Paths.HubDir, "controllers.json.bad-*"));
+    }
+
+    [Fact]
+    public void UnreadableRegistry_ReadableAgainOnTheNextWrite_KeepsItsEntries()
+    {
+        new ControllerRegistry(_home.Paths).Upsert(new ControllerEntry("session_a", "a", "", T));
+        ControllerRegistry r;
+        using (new FileStream(File_, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            r = new ControllerRegistry(_home.Paths);
+
+        r.Upsert(new ControllerEntry("session_b", "b", "", T));
+
+        Assert.Equal(["session_a", "session_b"], r.List().Select(e => e.SessionId));
+        Assert.Equal(["session_a", "session_b"], new ControllerRegistry(_home.Paths).List().Select(e => e.SessionId));
     }
 
     [Fact]
