@@ -164,6 +164,24 @@ public sealed class PersonaSwarmTests : IDisposable
     }
 
     [Fact]
+    public void Reviewer_RunsTheLensPipeline()
+    {
+        var d = Def("reviewer");
+        foreach (var s in new[] { "# The pipeline", "# Lenses", "## Code lenses", "## Plan lenses" })
+            Assert.Contains(s, d, StringComparison.Ordinal);
+        foreach (var lens in new[] { "correctness", "conventions", "security", "error-handling", "tests", "docs", "simplicity", "data-modeling", "coverage", "feasibility", "testability", "sequencing", "risk", "consistency" })
+            Assert.Contains($"**{lens}**", d, StringComparison.Ordinal);
+        foreach (var s in new[] { "under **80**", "at most **5** per review", "**Verify**", "**Finder rules**", "**Verifier rules**", "Keep only the findings a verifier `confirmed`", "Return `rejected` with the reason", "Return `confirmed` only if", "at most 8 at a time", "On a re-review, run The pipeline" })
+            Assert.Contains(s, d, StringComparison.Ordinal);
+        Assert.DoesNotContain("up to three workers", d, StringComparison.Ordinal);
+        Assert.DoesNotContain("Start a worker `review:", d, StringComparison.Ordinal);
+        var job = d.IndexOf("# Your job", StringComparison.Ordinal);
+        var pipeline = d.IndexOf("# The pipeline", StringComparison.Ordinal);
+        var workers = d.IndexOf("# Workers", StringComparison.Ordinal);
+        Assert.True(job >= 0 && pipeline > job && workers > pipeline, "# The pipeline sits between # Your job and # Workers");
+    }
+
+    [Fact]
     public void Reviewer_PostsReviewAndMarksReadyOnApproval()
     {
         var d = Def("reviewer");
