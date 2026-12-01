@@ -102,13 +102,14 @@ public sealed class HubSkillsTests
     }
 
     [Fact]
-    public void Readme_NoUpload_RemovesOldSkills_PointsToReplaceAndCreate()
+    public void Readme_NoUpload_RemovesOldSkills_PointsToNewController()
     {
         var text = File.ReadAllText(ReadmePath());
         Assert.DoesNotContain("Upload all four skills together", text, StringComparison.Ordinal);
         Assert.Contains("remove the uploaded fyrd-* skills", text, StringComparison.Ordinal);
-        Assert.Contains("Replace Controller", text, StringComparison.Ordinal);
-        Assert.Contains("Create Controller", text, StringComparison.Ordinal);
+        Assert.Contains("**New controller**", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Replace Controller", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Create Controller", text, StringComparison.Ordinal);
         Assert.DoesNotContain("Adopt Controller", text, StringComparison.Ordinal);
         Assert.Contains("https://claude.ai/code", text, StringComparison.Ordinal);
         Assert.DoesNotContain("Recreate Controller", text, StringComparison.Ordinal);

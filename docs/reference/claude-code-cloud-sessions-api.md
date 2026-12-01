@@ -78,7 +78,7 @@ The web UI creates sessions with `POST /v1/code/sessions`, putting a `config` ob
 
 ## 4. Creating a session (verified)
 
-Fyrd's server no longer creates sessions through this endpoint: the Controller is created with the `claude` CLI, and the Controller creates the other sessions with its `create_session` tool. `CloudSessionClient.CreateAsync` is kept for the spike.
+Fyrd's server no longer creates sessions through this endpoint: each controller is launched with the `claude` CLI, and controllers create the other sessions with their `create_session` tool. `CloudSessionClient.CreateAsync` is kept for the spike.
 
 `POST /v1/sessions`:
 

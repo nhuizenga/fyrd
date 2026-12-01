@@ -170,7 +170,7 @@ public sealed class HubSeedTests : IDisposable
     }
 
     /// <summary>
-    /// Docs state the plugin version persona subagents need; a stated minimum above the plugin's own version is one no
+    /// Docs state the plugin version sessions need (for <c>fyrd:github</c>); a stated minimum above the plugin's own version is one no
     /// install can meet.
     /// </summary>
     [Fact]
@@ -182,7 +182,7 @@ public sealed class HubSeedTests : IDisposable
         foreach (var doc in new[] { "README.md", "docs/session-skills.md", "docs/controller-skills.md", "docs/superpowers/specs/2026-10-31-fyrd-controller-design.md" })
         {
             var stated = System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(Path.Combine(root, doc)), @"plugin at (\d+\.\d+\.\d+) or later");
-            Assert.True(stated.Count > 0, $"{doc} no longer states the plugin version persona subagents need");
+            Assert.True(stated.Count > 0, $"{doc} no longer states the plugin version sessions need");
             foreach (System.Text.RegularExpressions.Match m in stated)
                 Assert.True(Version.Parse(m.Groups[1].Value) <= version, $"{doc} asks for the plugin at {m.Groups[1].Value} or later, above plugin.json's {version}");
         }
