@@ -3,10 +3,14 @@ using Fyrd.Core.CloudSessions;
 
 namespace Fyrd.Core.Hub;
 
-/// <summary>One pending <c>AskUserQuestion</c> item. <c>Input</c> is the raw <c>request.input</c> of its <c>can_use_tool</c> request.</summary>
+/// <summary>
+/// One pending <c>AskUserQuestion</c> item. <c>Input</c> is the raw <c>request.input</c> of its <c>can_use_tool</c> request.
+/// <c>Descriptions</c> runs parallel to <c>Options</c>: each option's <c>description</c> text, or null where it has none.
+/// </summary>
 public sealed record HubQuestion(
     string Id, string SessionId, string SessionTitle, string Question, IReadOnlyList<string> Options, bool MultiSelect,
-    DateTimeOffset AskedAt, string ToolUseId, string RequestId, JsonElement Input);
+    DateTimeOffset AskedAt, string ToolUseId, string RequestId, JsonElement Input,
+    IReadOnlyList<string?>? Descriptions = null);
 
 public sealed record HubSessionView(
     string Id, string Title, string Role, string Status, string? Repo, string? Branch,

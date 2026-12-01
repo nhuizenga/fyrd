@@ -82,7 +82,7 @@ public sealed class PersonaChangeRulesTests : IDisposable
             Assert.InRange(d.IndexOf(rule, StringComparison.Ordinal), d.IndexOf("# Build rules", StringComparison.Ordinal), hygiene);
         // The lists survive fix rounds and a stack, and reach the report.
         ContainsAll(Whole("builder"),
-            "add its PR's current body to the brief",
+            "paste its PR's current title and body into the brief",
             "add the body the worker below returned",
             "lists only the rules and guards its own diff touches",
             "keeping the earlier rules, guards, settled conflicts and exceptions that still hold",

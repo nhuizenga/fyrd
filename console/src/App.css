@@ -125,7 +125,11 @@ body { margin: 0; background: var(--a2-background-color-default); color: var(--a
 .msg .copy-btn { position: absolute; top: 2px; right: 2px; opacity: 0; transition: opacity 0.1s; }
 .msg:hover .copy-btn, .msg .copy-btn:focus-visible { opacity: 1; }
 .msg-question { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--a2-border-color-default); }
+.question-options { display: flex; gap: 8px; flex-wrap: wrap; }
+.question-options[data-described] { flex-direction: column; flex-wrap: nowrap; align-items: flex-start; gap: 12px; }
+.question-option { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; max-width: 70ch; }
 .msg-options { margin: 4px 0 0; padding-left: 20px; }
+.msg-option-description { color: var(--a2-foreground-color-subdued); font-size: 0.9em; }
 
 /* Rendered markdown inside a bubble. */
 .md > :first-child { margin-top: 0; }

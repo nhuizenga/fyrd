@@ -1,0 +1,186 @@
+[
+ {
+  "created_at": "2026-11-30T19:56:39.172088Z",
+  "request": {
+   "analytics_tool_name": "AskUserQuestion",
+   "display_name": "AskUserQuestion",
+   "input": {
+    "questions": [
+     {
+      "header": "Coverage",
+      "multiSelect": false,
+      "options": [
+       {
+        "label": "Modelled tables only (Recommended)",
+        "description": "Author rules on the existing models and prove parity there. Modelling the other 22 tables is a separate effort."
+       },
+       {
+        "label": "Model all 29 tables",
+        "description": "Include work items to model the missing tables."
+       }
+      ],
+      "question": "What should the plan cover?"
+     }
+    ]
+   },
+   "requires_user_interaction": true,
+   "subtype": "can_use_tool",
+   "tool_name": "AskUserQuestion",
+   "tool_use_id": "toolu_A"
+  },
+  "request_id": "req-a",
+  "type": "control_request",
+  "uuid": "u-req-a"
+ },
+ {
+  "created_at": "2026-11-30T19:56:39.426927Z",
+  "request": {
+   "client_id": "page-1",
+   "component": "AskUserQuestion",
+   "instance_id": "toolu_A",
+   "props": {
+    "questions": [
+     {
+      "header": "Coverage",
+      "multiSelect": false,
+      "options": [
+       {
+        "label": "Modelled tables only (Recommended)",
+        "description": "Author rules on the existing models and prove parity there. Modelling the other 22 tables is a separate effort."
+       },
+       {
+        "label": "Model all 29 tables",
+        "description": "Include work items to model the missing tables."
+       }
+      ],
+      "question": "What should the plan cover?"
+     }
+    ]
+   },
+   "subtype": "ui_render",
+   "surface": "desktop",
+   "viewport": {
+    "columns": 107,
+    "isFullscreen": true,
+    "rows": 51
+   }
+  },
+  "request_id": "ui-render-a",
+  "type": "control_request",
+  "uuid": "u-ui-render-a"
+ },
+ {
+  "created_at": "2026-11-30T19:56:39.9Z",
+  "response": {
+   "request_id": "ui-render-a",
+   "response": {
+    "drawn_by": [],
+    "hooked": false,
+    "props": {}
+   },
+   "subtype": "success"
+  },
+  "type": "control_response",
+  "uuid": "u-resp-ui-render-a"
+ },
+ {
+  "created_at": "2026-11-30T20:03:44Z",
+  "response": {
+   "request_id": "req-a",
+   "response": {
+    "behavior": "allow",
+    "toolUseID": "toolu_A",
+    "tool_name": "AskUserQuestion",
+    "updatedInput": {
+     "answers": {
+      "What should the plan cover?": "Modelled tables only (Recommended)"
+     }
+    }
+   },
+   "subtype": "success"
+  },
+  "type": "control_response",
+  "uuid": "u-resp-req-a"
+ },
+ {
+  "created_at": "2026-11-30T20:03:48Z",
+  "request_id": "req-a",
+  "type": "control_cancel_request",
+  "uuid": "u-cancel-a"
+ },
+ {
+  "created_at": "2026-11-30T20:03:47Z",
+  "request": {
+   "answers": [
+    "ui_copy",
+    "ui_prompt_fill"
+   ],
+   "client_id": "page-1",
+   "draws": [
+    "Shader",
+    "Theme"
+   ],
+   "later_answers": true,
+   "subtype": "ui_attach",
+   "surface": "desktop",
+   "viewport": {
+    "columns": 107,
+    "rows": 51
+   }
+  },
+  "request_id": "ui-attach-1",
+  "type": "control_request",
+  "uuid": "u-ui-attach-1"
+ },
+ {
+  "created_at": "2026-11-30T20:06:45.965571Z",
+  "request": {
+   "analytics_tool_name": "AskUserQuestion",
+   "display_name": "AskUserQuestion",
+   "input": {
+    "questions": [
+     {
+      "header": "Propagation",
+      "multiSelect": false,
+      "options": [
+       {
+        "label": "Explicit per table (Recommended)",
+        "description": "A rule applies only to the table it's defined on. Facts may reuse a dim's rule with a short `inherit: <join name>` form."
+       },
+       {
+        "label": "Auto-propagate along joins",
+        "description": "A rule on a dim automatically applies to every table that joins to it."
+       },
+       {
+        "label": "Only the defined table",
+        "description": "No inheritance and no flagging."
+       }
+      ],
+      "question": "Should fact_sales rows be filtered too?"
+     }
+    ]
+   },
+   "requires_user_interaction": true,
+   "subtype": "can_use_tool",
+   "tool_name": "AskUserQuestion",
+   "tool_use_id": "toolu_B"
+  },
+  "request_id": "req-b",
+  "type": "control_request",
+  "uuid": "u-req-b"
+ },
+ {
+  "created_at": "2026-11-30T20:08:30Z",
+  "request": {
+   "answers": [
+    "ui_copy"
+   ],
+   "client_id": "page-1",
+   "subtype": "ui_attach",
+   "surface": "desktop"
+  },
+  "request_id": "ui-attach-2",
+  "type": "control_request",
+  "uuid": "u-ui-attach-2"
+ }
+]

@@ -7,6 +7,7 @@ Takes the files git tracks (so nothing built, ignored or untracked) and keeps th
 
   .claude-plugin/*    plugin.json and marketplace.json, so the unzipped folder installs with /plugin marketplace add
   commands/**         /fyrd:up, /fyrd:down and /fyrd:status
+  bin/fyrd            the `fyrd gh` command a session's Bash tool finds on its PATH (the fyrd:github skill)
   skills/**           every skill (with checkouts.mjs, the tuner's ledger.html and persona-seed-history.json, which
                       the console reads to seed personas)
   scripts/fyrd.mjs    what the commands run
@@ -38,6 +39,7 @@ function Test-PluginFile {
     if ($Path -match '(^|/)[^/]*\.(test|Tests)\.[^/]+$') { return $false }
     $Path -match '^\.claude-plugin/[^/]+$' -or
         $Path -match '^commands/' -or
+        $Path -eq 'bin/fyrd' -or
         $Path -match '^skills/' -or
         $Path -in @('scripts/fyrd.mjs', 'scripts/lib.mjs', 'README.md', 'LICENSE') -or
         $Path -match '^docs/[^/]+\.md$'

@@ -57,3 +57,14 @@ describe("ThreadItem agent messages", () => {
     expect(container.firstElementChild).toHaveClass("msg-user");
   });
 });
+
+describe("ThreadItem answered questions", () => {
+  const item = (options: unknown[]) =>
+    ({ key: "k", kind: "question", role: "agent", questions: [{ question: "Which?", multiSelect: false, options }] }) as never;
+  it("shows an option's description under its label", () => {
+    render(<ThreadItem item={item([{ label: "Apple", description: "Crisp & <b>red</b>" }, { label: "Banana" }])} pending={[]} onChanged={() => {}} />);
+    expect(screen.getByText("Crisp & <b>red</b>")).toHaveClass("msg-option-description");
+    expect(document.querySelectorAll(".msg-option-description")).toHaveLength(1);
+    expect(document.querySelector("b")).toBeNull();
+  });
+});

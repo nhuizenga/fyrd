@@ -34,6 +34,7 @@ function QuestionBlock({ q, onAnswered, onChanged }: QuestionProps) {
     }
   };
 
+  const hasDescriptions = !!q.descriptions?.some(Boolean);
   const stale = error !== null && /no longer waiting/i.test(error);
   const otherText = text.trim();
   // Files belong to the "Other" answer: they count only while Other is chosen.
@@ -47,10 +48,11 @@ function QuestionBlock({ q, onAnswered, onChanged }: QuestionProps) {
       {q.multiSelect ? (
         <fieldset style={{ border: 0, padding: 0, margin: 0, display: "flex", flexDirection: "column", gap: 4 }}>
           <legend style={{ position: "absolute", left: -9999 }}>Options</legend>
-          {q.options.map((o) => (
+          {q.options.map((o, i) => (
             <Checkbox
               key={o}
               label={o}
+              description={q.descriptions?.[i] || undefined}
               checked={picked.includes(o)}
               onChange={(e) => setPicked(e.target.checked ? [...picked, o] : picked.filter((p) => p !== o))}
             />
@@ -58,10 +60,19 @@ function QuestionBlock({ q, onAnswered, onChanged }: QuestionProps) {
           <Checkbox label="Other" checked={other} onChange={(e) => setOther(e.target.checked)} />
         </fieldset>
       ) : (
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          {q.options.map((o) => (
-            <Button key={o} appearance="secondary" disabled={busy} onClick={() => send({ choice: o })}>{o}</Button>
-          ))}
+        // Options with descriptions are stacked, one per line, each description right under its button, so the buttons
+        // stay a recognisable list; with none they remain the compact wrapped row.
+        <div className="question-options" data-described={hasDescriptions || undefined}>
+          {q.options.map((o, i) => {
+            const description = q.descriptions?.[i];
+            const button = <Button key={o} appearance="secondary" disabled={busy} onClick={() => send({ choice: o })}>{o}</Button>;
+            return description ? (
+              <div key={o} className="question-option">
+                {button}
+                <Text subdued size="small">{description}</Text>
+              </div>
+            ) : button;
+          })}
           <Button appearance={other ? "primary" : "ghost"} aria-pressed={other} disabled={busy} onClick={() => setOther(!other)}>
             Other
           </Button>
