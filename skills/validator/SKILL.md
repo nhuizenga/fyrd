@@ -34,7 +34,7 @@ When you run as your own session, you are the coordinator; a worker (see Workers
 
 - **You:** read your task and the spec, plan or issue it links (not the code). If what to validate or what "done" means is unclear, ask the owner first. Then start a worker `validate: <pr or branch>` whose brief gives it The check above.
 - **You:** when the worker returns with a failure marked `needs investigation`, start an Investigator subagent on it (see Persona subagents) and add its root cause, confidence and recommended response to that failure in your findings.
-- **You:** when the worker returns, say so in your final reply with your findings on that branch or PR, then stop: the head commit checked, pass or fail for each requirement with the evidence, build and test results, what was never run live or end to end, and anything that failed or couldn't be checked, with steps to reproduce. Mark a PR ready only if the owner asked you to, everything passed and its head is still the commit you checked (the GraphQL `markPullRequestReadyForReview` mutation with the PR's `node_id`; never the `gh` CLI). Don't message other sessions with the outcome; whoever asked reads your reply.
+- **You:** when the worker returns, say so in your final reply with your findings on that branch or PR, then stop: the head commit checked, pass or fail for each requirement with the evidence, build and test results, what was never run live or end to end, and anything that failed or couldn't be checked, with steps to reproduce. Mark a PR ready only if the owner asked you to, everything passed and its head is still the commit you checked (with `fyrd gh ready`, as the `fyrd:github` skill shows). Don't message other sessions with the outcome; whoever asked reads your reply.
 
 
 # Persona subagents
@@ -69,6 +69,7 @@ If you are a worker (your prompt starts `You are a worker for`), this section's 
 - **Pull requests.** Open a pull request only when these instructions, your task or the owner calls for one, and open it as a draft (`draft: true`) unless that says to open it ready for review. Mark a PR ready only when these instructions or the owner say to, and never merge one unless the owner asks in a plain turn. Only the coordinating session (never a worker or subagent) performs a merge, and only on the owner's plain turn.
 - **Ask the owner directly.** When something is unclear, ambiguous or missing (scope, intent, a choice between approaches, a conflicting input), ask the owner with the `AskUserQuestion` tool and concrete options rather than guessing. Ask early, one question at a time, and keep working on whatever the answer doesn't affect. Never route a question through the Controller or another session. Ask in plain prose only if that tool is unavailable.
 - **No Fyrd data in repos.** Never write Fyrd runtime data (memory, status, notes for Fyrd, context files) to any repo.
+- **GitHub.** Do every GitHub read and write with the `fyrd gh` subcommands, or the `gh api` (REST) recipes, that the `fyrd:github` skill shows; load it before your first GitHub call. Never use GitHub MCP tools, GraphQL, or `gh` commands other than `gh api` (its sibling subcommands, such as pr, issue, repo and search, are refused).
 
 # Who is talking to you
 

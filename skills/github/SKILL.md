@@ -16,7 +16,8 @@ GitHub's built-in MCP tools are retired and GraphQL is refused in cloud sessions
 | `fyrd gh threads <owner/repo> <n>` | the review threads | `GET repos/{o}/{r}/pulls/{n}/ccr/review_threads` |
 | `fyrd gh resolve <owner/repo> <n> <comment-id>` | resolve one thread (one call per thread) | `POST repos/{o}/{r}/pulls/{n}/ccr/comments/{id}/resolve` |
 | `fyrd gh open-draft <owner/repo> --head b --base b --title t --body-file f` | a draft PR (always `draft: true`) | `POST repos/{o}/{r}/pulls` |
-| `fyrd gh ready <owner/repo> <n>` / `draft <owner/repo> <n>` | mark ready for review / back to draft | `POST …/pulls/{n}/ccr/ready_for_review` / `…/ccr/convert_to_draft` |
+| `fyrd gh ready <owner/repo> <n>` | mark ready for review (a cloud-session route: if it is refused, ask the owner to do it) | `POST …/pulls/{n}/ccr/ready_for_review` |
+| `fyrd gh draft <owner/repo> <n>` | back to draft (same limit) | `POST …/pulls/{n}/ccr/convert_to_draft` |
 | `fyrd gh checks <owner/repo> <n>` | the head commit's check runs | `GET repos/{o}/{r}/commits/{sha}/check-runs` |
 | `fyrd gh rerun-failed <owner/repo> <run-id>` | re-run a run's failed jobs | `POST repos/{o}/{r}/actions/runs/{id}/rerun-failed-jobs` |
 | `fyrd gh stack <owner/repo> <n>` | the stack a PR belongs to | `GET repos/{o}/{r}/stacks?pull_request={n}` with `-H "X-GitHub-Api-Version: 2026-03-10"` |

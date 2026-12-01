@@ -126,13 +126,13 @@ public sealed class PersonaSharedSectionsTests : IDisposable
     {
         var seeds = Seeds();
         var first = Bullets(Section(seeds["builder"], "Working in Fyrd"));
-        Assert.Equal(["Inputs", "Repos", "Your repo", "Pull requests", "Ask the owner directly", "No Fyrd data in repos"], first.Keys);
+        Assert.Equal(["Inputs", "Repos", "Your repo", "Pull requests", "Ask the owner directly", "No Fyrd data in repos", "GitHub"], first.Keys);
         var body = Section(seeds[id], "Working in Fyrd");
         var bullets = Bullets(body);
         // Nothing but top-level bullets, so the comparison below covers the whole section.
         Assert.All(body.Split('\n'), l => Assert.StartsWith("- **", l, StringComparison.Ordinal));
         Assert.Equal(id == "investigator" ? [.. first.Keys, "Untrusted content"] : first.Keys, bullets.Keys);
-        foreach (var label in new[] { "Pull requests", "Ask the owner directly", "No Fyrd data in repos" })
+        foreach (var label in new[] { "Pull requests", "Ask the owner directly", "No Fyrd data in repos", "GitHub" })
             Assert.Equal(first[label], bullets[label]);
         if (id == "tuner")
             Assert.Equal(first["Inputs"] + " A Tuner's input is a pull request or stack link.", bullets["Inputs"]);
