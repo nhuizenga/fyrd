@@ -41,15 +41,14 @@ Why (owner's words, paraphrased):
 - Any child is left running after its controller is archived.
 - The controller's context grows with every review round. It must stay a matchmaker.
 - A reviewer or validator is recreated every round, which loses the continuity this change exists for.
-- Any code path still assumes one controller, such as `hub/controller.json` or matching a controller by id.
+- Any code path still assumes one controller, such as `hub/controller.json` or a single stored controller id.
 
 ## 3. Constraints (verified)
 
 - **Peer messaging exists.** `mcp__claude-code-remote__send_message` delivers a turn to another cloud session, marked as coming from a peer. The target answers with its own `send_message`. A peer message alone cannot authorize new destructive actions. Review findings and re-validate requests are fine (`docs/reference/mcp__claude-code-remote.json:474`).
 - **`create_session` parameters.** It takes `append_system_prompt`, `model`, `tags`, `prompt`, `title`, `permission_mode`, `environment_id`, `source_url` / `source_revision` and others. No `--agents` is used anywhere (owner decision).
 - **`permission_mode` on `create_session` can't exceed the caller's.** So the controller must run `auto`.
-- **`--append-system-prompt` must reach the cloud session.** The CLI records the system prompt on the conversation's first request (`claude --help`, cloud/background sessions note).
-- **Windows command-line length (~32K chars).** The controller prompt (persona + peasant-persona blocks + skills + memory) can exceed it, so pass file forms (see §6.1).
+- **The CLI can't create a cloud session in print mode,** and an interactive create drops `--append-system-prompt`. See the spike results in §6.1.
 
 ## 4. Approaches considered
 
@@ -64,6 +63,7 @@ Why (owner's words, paraphrased):
 1. **Launch command.** Send on the new-controller form runs
    `claude --cloud --model {model} --append-system-prompt {persona_prompt} --name 'controller-{yyMMddHHmm}' --permission-mode auto -p`,
    with the owner's instructions as the prompt.
+   The CLI can't do that in one call, so §6.1 splits it into two steps with the same effect.
 2. **No `--agents`.** It was in the original ask and has been dropped.
 3. **Direct peer interaction.** Builder, validator and reviewer message each other directly once they all exist and know each other.
 4. **Reviewer and validator lifetime.** They live as long as the work they serve. "Same work" means one builder's work item, usually one PR or one PR stack, and later rounds go to the same reviewer or validator.
@@ -79,25 +79,28 @@ Why (owner's words, paraphrased):
 
 ### 6.1 Launching a controller (backend)
 
-Replace `ControllerManager`'s singleton create flow (pty `claude --cloud controller` + opening `-p` turn) with one non-interactive launch per Send:
+**Spike results (2026-12-01, CLI 2.1.333).** These change the owner's literal command:
+
+- `claude --cloud … -p` is refused: "--cloud cannot be combined with --print. Starting a new cloud session with --cloud is interactive only".
+- The interactive create in a pseudo terminal honours `--model`, `--name` (it becomes the title) and `--permission-mode auto`. The session showed `configured_model`, `permission_mode=auto` and the title.
+- On that create, `--append-system-prompt` does **not** reach the cloud session. The session reported no marker.
+- `PATCH /v1/sessions/{id}` with `tags` returns 200, but the tags don't change. A new session already carries `config:*` tags of its own.
+
+So each Send runs two steps, reusing today's proven path (`OwnerMessages.CreateAsync` + `SendAsync`):
 
 ```
-claude --cloud --model <controller model>
-       --append-system-prompt-file <prompt file>      # or --append-system-prompt; see note
-       --name controller-<yyMMddHHmm>
-       --permission-mode auto
-       -p --output-format json                        # instructions on stdin
+1. claude --cloud controller --model <model> --name controller-<yyMMddHHmm> --permission-mode auto   # pty, as today
+2. claude -p --cloud <id> --output-format json        # stdin: PromptPreamble + HubPrompt.Controller(...) + owner instructions
 ```
 
-- **Prompt.** The prompt file holds today's `PromptPreamble + HubPrompt.Controller(...)` output: persona, `<hub-settings>`, `<peasant-persona>` blocks, controller skills, memory.
-  - *Builder's call:* use the `-file` form when the text would exceed the command-line limit. The owner's literal flag list is the intent, not the transport.
-- **Working directory.** The prompt file is written per launch under `<hub>/controller-launch/<name>/` and kept until the poll confirms the session exists. That directory is not a git repo, like today.
-- **Session id.** Read it from the JSON output. If it isn't there, read it from the claude.ai/code URL as today (`OwnerMessages.cs:163`).
-  - **Spike first:** confirm what `--cloud … -p` prints and that `--append-system-prompt` reaches the cloud session.
-- **Name collisions.** If `controller-<yyMMddHHmm>` is already used by a live session, append `-2`, `-3` and so on.
-- **Tags.** Right after launch, the backend tags the new session `fyrd-hub`, `fyrd-role-controller` through the cloud API, the same API the poll uses for `ListByTagAsync`.
-  - *Fallback if the backend can't set tags:* the controller prompt's first instruction is to tag itself with `set_session_tags`.
-- **Concurrency.** Launches run concurrently. Drop `_createGate` and `ControllerBusyException`. A per-launch "pending" entry shows the row until the poll sees the session.
+- **Opening message.** Step 2's message is today's opening prompt (persona, `<hub-settings>`, `<peasant-persona>` blocks, controller skills, memory), followed by an `<owner-instructions>` block with the form's text. It is the owner's own turn, so the session reads it as the owner's.
+- **Launch registry.** `hub/controllers.json` lists the controller ids Fyrd launched, with name, the first line of the instructions and the launch time.
+  - The poll fetches by id every registered controller that is missing from the `fyrd-hub` tag listing, as it fetches the singleton today.
+  - An id is dropped once the session is archived or returns 404, after its cascade (§6.7) has run.
+  - A session is a controller if its id is in the registry **or** it carries `fyrd-role-controller`.
+- **Self-tagging.** The controller persona's first instruction is to tag itself `fyrd-hub` and `fyrd-role-controller` with `set_session_tags`, keeping its existing tags. Then one tag listing finds it, and claude.ai filters work.
+- **Name collisions.** If `controller-<yyMMddHHmm>` is already used by a registered live controller, append `-2`, `-3` and so on.
+- **Concurrency.** Launches run concurrently. Drop `_createGate` and `ControllerBusyException`. The registry entry is written as soon as the id is known, and a pending entry, kept in memory, shows a *starting…* row until then.
 - **More instructions.** Instructions to an existing controller use the existing `POST /sessions/{id}/message` path (`claude -p --cloud <id>`). Nothing new is needed.
 
 ### 6.2 Worker persona text
@@ -110,15 +113,15 @@ The controller may run controller-type subagents (general-purpose Agent subagent
 
 Delete or replace:
 
-- **`hub/controller.json` State.** Gone, along with SessionId, PendingId and the posted hashes. On first start after upgrade, migrate once (§6.8) and then delete the file.
+- **`hub/controller.json` State.** Gone, along with SessionId, PendingId and the posted hashes. On first start after upgrade, migrate once into `hub/controllers.json` (§6.8) and then delete the file.
 - **`ControllerManager` singleton methods.** `FindAsync`, `RetireAsync`, Replace and the "archive previous on create" step all go. Launch becomes stateless, apart from pending launches.
 - **Endpoints.**
   - `POST /controller` (open) and `/controller/retire` are removed.
   - `/controller/create` becomes `POST /api/hub/controllers` with `{model, instructions}`, returning `{pendingId | sessionId, name}`.
   - `GET /state` drops the single `controller` field. Controllers appear in `sessions` with role `controller`.
 - **`HubRunner`.**
-  - The id-match `Role()` (`HubRunner.cs:572`) goes. Role comes only from `fyrd-role-*`.
-  - Fetch-controller-by-id (`:138-158`) goes, since controllers are listed by tag.
+  - The single-id `Role()` match (`HubRunner.cs:572`) becomes a registry check, or a `fyrd-role-controller` tag.
+  - Fetch-controller-by-id (`:138-158`) is generalised to every registered controller missing from the tag listing.
   - Re-sending instructions and memory to the controller (`:463-492`) goes. Each new controller gets the current text at launch.
   - *Builder's call:* how `CostGuard`'s `controllerLive` generalises; "any live controller" is the obvious reading.
 - **Controller persona (`skills/controller/SKILL.md`).**
@@ -185,11 +188,10 @@ This also covers controllers archived on claude.ai or by any other path.
 
 On first start, if `hub/controller.json` names a live session:
 
-- tag it `fyrd-role-controller`;
-- tag every non-archived `fyrd-hub` session that has no parent tag with `fyrd-parent-<thatId>`;
+- add its id to `hub/controllers.json`;
 - delete the file.
 
-If the named session is dead, children without a parent are left as orphans (§6.9).
+The backend can't set tags (spike, §6.1), so existing children aren't re-parented. Those without a parent tag show as orphans (§6.9), and existing Tuner and Monitor sessions show under Standing by role. The old controller keeps working, since its persona text came with its opening prompt. A controller launched after the upgrade gets the new persona.
 
 ### 6.9 Orphans
 
@@ -243,7 +245,7 @@ In `console/src/prNudges.ts`:
 
 Tuner and Monitors own scheduled triggers, and the Tuner is hub-wide ("at most one live Tuner", `skills/tune`). They stay **outside swarms**:
 
-- **Tagging.** A controller that creates one tags it `fyrd-parent-none` instead of its own id.
+- **Tagging.** A controller that creates one tags it `fyrd-parent-none` instead of its own id. A `tuner` or `monitor` session with no parent tag at all, from before the upgrade, also counts as standing.
 - **Console.** They appear in a **"Standing"** group, separate from Unassigned.
 - **Cascade.** They are never auto-archived. Their existing teardown, which deletes the trigger and then archives (`tune/SKILL.md`, `watch/SKILL.md`), stays the only way they end.
 - **Who can act on them.** Any controller may message or reuse a standing session. Only the owner, or a teardown the owner asked for, archives one.
