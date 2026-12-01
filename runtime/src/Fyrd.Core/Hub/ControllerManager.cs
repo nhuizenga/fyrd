@@ -112,7 +112,9 @@ public sealed partial class ControllerManager
     /// before any side effect), and runs the launch in the background. Throws <see cref="ArgumentException"/> for bad
     /// input, <see cref="SessionCapException"/> at the cap and <see cref="HubConfigException"/> for a missing persona.
     /// </summary>
-    public ControllerLaunch Start(LaunchRequest request, IReadOnlySet<string> liveSessionIds)
+    /// <param name="liveTitles">The listed sessions' titles. A session (a controller too) can be renamed, so its title
+    /// may be a launch-style name its registry entry doesn't hold: a new name avoids both.</param>
+    public ControllerLaunch Start(LaunchRequest request, IReadOnlySet<string> liveSessionIds, IEnumerable<string>? liveTitles = null)
     {
         var model = request.Model?.Trim() ?? "";
         var instructions = request.Instructions?.Trim() ?? "";
@@ -133,6 +135,7 @@ public sealed partial class ControllerManager
             var live = liveSessionIds.Count + unlisted;
             if (live + 1 > cap) throw new SessionCapException($"{live}/{cap} sessions live");
             var taken = _registry.List().Select(e => e.Name)
+                .Concat(liveTitles ?? [])
                 .Concat(_launches.Values.Where(l => l.Launch.Error is null).Select(l => l.Launch.Name))
                 .ToHashSet(StringComparer.Ordinal);
             var now = _time.GetUtcNow();

@@ -67,8 +67,9 @@ internal static partial class HubEndpoints
             if (string.IsNullOrWhiteSpace(body.Instructions)) return Task.FromResult(Bad("Instructions are required."));
             try
             {
+                var sessions = state.Sessions;
                 var launch = controllers.Start(new LaunchRequest(body.Model, body.Instructions),
-                    state.Sessions.Select(s => s.Id).ToHashSet(StringComparer.Ordinal));
+                    sessions.Select(s => s.Id).ToHashSet(StringComparer.Ordinal), sessions.Select(s => s.Title));
                 return Task.FromResult(Results.Accepted(value: new { pendingId = launch.PendingId, name = launch.Name }));
             }
             catch (ArgumentException e)
@@ -226,8 +227,7 @@ internal static partial class HubEndpoints
                     return Results.Problem("Title is required.", statusCode: StatusCodes.Status400BadRequest);
                 if (title.Length > MaxTitle)
                     return Results.Problem($"Title is at most {MaxTitle} characters.", statusCode: StatusCodes.Status400BadRequest);
-                if (session.Role == "controller")
-                    return Results.Problem("The Controller can't be renamed.", statusCode: StatusCodes.Status409Conflict);
+                // A controller too: it is known by id (the registry, its children's parent tags), never by title.
                 await cloud.RenameAsync(id, title, ct);
                 state.RequestPoll();
                 return Results.NoContent();

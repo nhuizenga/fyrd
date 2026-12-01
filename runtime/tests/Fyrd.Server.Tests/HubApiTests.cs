@@ -454,13 +454,35 @@ public class HubApiTests
     }
 
     [Fact]
-    public async Task Rename_Controller_409()
+    public async Task Rename_Controller_RenamesIt_204_AndKeepsItsRegistryEntry()
     {
         using var f = new FyrdFactory();
-        f.Services.GetRequiredService<HubState>().Publish([View() with { Role = "controller" }], []);
-        var r = await f.CreateClient().PostAsJsonAsync($"/api/hub/sessions/{SessionId}/rename", new { title = "New" });
-        Assert.Equal(HttpStatusCode.Conflict, r.StatusCode);
-        Assert.Empty(f.Cloud.Renamed);
+        var c = f.CreateClient();
+        await CreateController(f, c);
+        f.Services.GetRequiredService<HubState>().Publish([Controller("session_ctl1")], []);
+        var r = await c.PostAsJsonAsync("/api/hub/sessions/session_ctl1/rename", new { title = "Docs rework" });
+        Assert.Equal(HttpStatusCode.NoContent, r.StatusCode);
+        Assert.Equal(("session_ctl1", "Docs rework"), Assert.Single(f.Cloud.Renamed));
+        // The registry is keyed by id: a rename leaves it alone.
+        Assert.Equal("controller-2612011430", f.Services.GetRequiredService<ControllerRegistry>().Get("session_ctl1")!.Name);
+    }
+
+    [Fact]
+    public async Task Controllers_Post_NameTakenByALiveTitle_GetsAnotherName()
+    {
+        using var f = new FyrdFactory();
+        var controllers = f.Services.GetRequiredService<ControllerManager>();
+        f.Owner.HoldCreate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        // Sessions renamed to the name this minute's (or the next minute's) launch would get.
+        var now = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, TimeZoneInfo.Local);
+        var names = new[] { now, now.AddMinutes(1) }.Select(t => ControllerManager.NameFor(t, new HashSet<string>())).ToList();
+        f.Services.GetRequiredService<HubState>().Publish(
+            names.Select((n, i) => View($"session_x{i}") with { Title = n }).ToList(), []);
+        var r = await f.CreateClient().PostAsJsonAsync("/api/hub/controllers", new { model = "claude-sonnet-5-5", instructions = "x" });
+        Assert.Equal(HttpStatusCode.Accepted, r.StatusCode);
+        Assert.DoesNotContain((await ReadJson(r)).GetProperty("name").GetString(), names);
+        f.Owner.HoldCreate.SetResult();
+        await controllers.WhenIdle();
     }
 
     private const string Pr = "https://github.com/acme/widgets/pull/12";
