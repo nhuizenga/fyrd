@@ -9,7 +9,7 @@ public static partial class HubPrompt
 {
     private const string ControllerId = "controller";
 
-    [GeneratedRegex("</(?=(?:hub-settings|peasant-persona|controller-skill|shared-memory|role-memory))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    [GeneratedRegex("</(?=(?:hub-settings|peasant-persona|controller-skill|shared-memory|role-memory|owner-instructions))", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ClosingTagRegex();
 
     /// <summary>The full Controller message: <see cref="Instructions"/> followed by the memory blocks.</summary>
@@ -62,7 +62,7 @@ public static partial class HubPrompt
     public const string ControllerSkillsIntro =
         "Your request skills are skills of the fyrd plugin in your session, not text here. Before you act on a request a line below covers, load its skill with the Skill tool. "
         + "If the fyrd: skills are not in your skill list, this session started before the plugin was installed: do not act on the request, "
-        + "and tell the owner to replace the Controller (in the Fyrd console, Sessions, Replace Controller, then Create Controller).";
+        + "and tell the owner to start a new controller from the New controller form in the Fyrd console's Sessions screen.";
 
     /// <summary>
     /// The request skills as one block of lines, a line per skill with the name the Controller loads it by
@@ -72,6 +72,9 @@ public static partial class HubPrompt
     private static string ControllerSkillPointers(IReadOnlyList<HubSkill> skills) =>
         "<controller-skills plugin=\"fyrd\">\n" + Safe(ControllerSkillsIntro + "\n\n"
             + string.Join("\n", skills.Select(s => $"- `{SessionSkillScript.PluginSkillName(s.Name)}`: {s.Description}"))) + "\n</controller-skills>";
+
+    /// <summary>The owner's launch instructions, last in a new controller's opening message.</summary>
+    public static string OwnerInstructions(string text) => "<owner-instructions>\n" + Safe(text) + "\n</owner-instructions>";
 
     public static string MemoryUpdate(HubMemory memory, IReadOnlyList<HubPersona> personas) =>
         string.Join("\n\n", new[]

@@ -44,144 +44,17 @@ public class HubApiTests
         Assert.False(body.GetProperty("signedOut").GetBoolean());
         Assert.Equal(JsonValueKind.Null, body.GetProperty("lastError").ValueKind);
         Assert.Equal(JsonValueKind.Null, body.GetProperty("lastPollAt").ValueKind);
-        Assert.Equal(JsonValueKind.Null, body.GetProperty("controller").ValueKind);
+        Assert.False(body.TryGetProperty("controller", out _));
+        Assert.Equal(0, body.GetProperty("launches").GetArrayLength());
     }
 
-    private static async Task<HttpResponseMessage> CreateController(FyrdFactory f, HttpClient c, string id = "session_ctl1")
+    /// <summary>Registers <paramref name="id"/> as a controller Fyrd launched (live in the fake cloud).</summary>
+    private static Task CreateController(FyrdFactory f, HttpClient c, string id = "session_ctl1")
     {
         f.Cloud.SetSession(Core.Tests.FakeCloudSessions.Session(id));
-        f.Owner.CreatedIds.Enqueue(id);
-        return await c.PostAsync("/api/hub/controller/create", null);
-    }
-
-    [Fact]
-    public async Task State_WithController_ShowsIdAndUrl()
-    {
-        using var f = new FyrdFactory();
-        var c = f.CreateClient();
-        await CreateController(f, c);
-        f.Services.GetRequiredService<HubState>().Publish([View("session_ctl1")], []);
-        var ctl = (await ReadJson(await c.GetAsync("/api/hub/state"))).GetProperty("controller");
-        Assert.Equal("session_ctl1", ctl.GetProperty("sessionId").GetString());
-        Assert.Equal("https://claude.ai/code/session_ctl1", ctl.GetProperty("url").GetString());
-    }
-
-    [Fact]
-    public async Task State_StoredControllerNotLive_ControllerNull()
-    {
-        using var f = new FyrdFactory();
-        var c = f.CreateClient();
-        await CreateController(f, c);
-        // A poll after the create did not list the stored Controller (archived elsewhere): no dead link.
-        var state = f.Services.GetRequiredService<HubState>();
-        state.Publish([View()], []);
-        state.LastPollAt = DateTimeOffset.UtcNow.AddMinutes(1);
-        var body = await ReadJson(await c.GetAsync("/api/hub/state"));
-        Assert.Equal(JsonValueKind.Null, body.GetProperty("controller").ValueKind);
-    }
-
-    [Fact]
-    public async Task State_JustCreated_ShowsControllerBeforeAnyPoll()
-    {
-        using var f = new FyrdFactory();
-        var c = f.CreateClient();
-        await CreateController(f, c);
-        var ctl = (await ReadJson(await c.GetAsync("/api/hub/state"))).GetProperty("controller");
-        Assert.Equal("session_ctl1", ctl.GetProperty("sessionId").GetString());
-    }
-
-    [Fact]
-    public async Task State_CreatedAfterLastPoll_ShowsController()
-    {
-        using var f = new FyrdFactory();
-        var state = f.Services.GetRequiredService<HubState>();
-        state.Publish([View()], []);
-        state.LastPollAt = DateTimeOffset.UtcNow.AddMinutes(-1);
-        var c = f.CreateClient();
-        await CreateController(f, c);
-        var ctl = (await ReadJson(await c.GetAsync("/api/hub/state"))).GetProperty("controller");
-        Assert.Equal("session_ctl1", ctl.GetProperty("sessionId").GetString());
-    }
-
-    [Fact]
-    public async Task Create_RequestsAnImmediatePoll()
-    {
-        using var f = new FyrdFactory();
-        var state = f.Services.GetRequiredService<HubState>();
-        Assert.False(state.PollRequested.IsCompleted);
-        await CreateController(f, f.CreateClient());
-        Assert.True(state.PollRequested.IsCompleted);
-    }
-
-    [Fact]
-    public async Task Create_Ok_CreatesSessionWithPromptAndReturnsInfo()
-    {
-        using var f = new FyrdFactory();
-        SetEnvironment(f);
-        var r = await CreateController(f, f.CreateClient());
-        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
-        var body = await ReadJson(r);
-        Assert.Equal("session_ctl1", body.GetProperty("sessionId").GetString());
-        Assert.Equal("https://claude.ai/code/session_ctl1", body.GetProperty("url").GetString());
-        var created = Assert.Single(f.Owner.Created);
-        Assert.Equal("session_ctl1", created.SessionId);
-        Assert.Equal("controller", created.Description);
-        var sent = Assert.Single(f.Owner.Sent);
-        Assert.Equal("session_ctl1", sent.SessionId);
-        Assert.StartsWith("You are the Fyrd Controller.", sent.Text);
-        Assert.Contains("environment_id: env_test1", sent.Text);
-        Assert.Empty(f.Cloud.Created);
-        Assert.Equal("session_ctl1", f.Services.GetRequiredService<ControllerManager>().CurrentId);
-    }
-
-    [Fact]
-    public async Task Create_CliFails_502()
-    {
-        using var f = new FyrdFactory();
-        f.Owner.Fail = new Core.CloudSessions.OwnerMessageException("The claude CLI is not installed or not on PATH.");
-        var r = await f.CreateClient().PostAsync("/api/hub/controller/create", null);
-        Assert.Equal(HttpStatusCode.BadGateway, r.StatusCode);
-        Assert.Equal("The claude CLI is not installed or not on PATH.", (await ReadJson(r)).GetProperty("detail").GetString());
-        Assert.Null(f.Services.GetRequiredService<ControllerManager>().CurrentId);
-    }
-
-    [Fact]
-    public async Task Create_WhileAnotherRuns_409()
-    {
-        using var f = new FyrdFactory();
-        var hold = new TaskCompletionSource();
-        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var cliCalls = 0;
-        f.Owner.OnCreate = _ => { Interlocked.Increment(ref cliCalls); entered.TrySetResult(); return hold.Task; };
-        var c = f.CreateClient();
-        var first = c.PostAsync("/api/hub/controller/create", null);
-        // Probe only once the first create is inside the CLI call: a probe sent earlier could reach the create gate first
-        // and then wait on the held CLI call itself, since the endpoint passes no cancellation token.
-        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
-        var probe = await c.PostAsync("/api/hub/controller/create", null).WaitAsync(TimeSpan.FromSeconds(10));
-        Assert.Equal(HttpStatusCode.Conflict, probe.StatusCode);
-        Assert.Equal("A Controller is already being created.", (await ReadJson(probe)).GetProperty("detail").GetString());
-        hold.SetResult();
-        Assert.Equal(HttpStatusCode.OK, (await first.WaitAsync(TimeSpan.FromSeconds(10))).StatusCode);
-        Assert.Equal(1, cliCalls);
-        Assert.Single(f.Owner.Created);
-    }
-
-    [Fact]
-    public async Task Create_PreviousArchiveFails_200WithWarning()
-    {
-        using var f = new FyrdFactory();
-        var c = f.CreateClient();
-        Assert.Equal(HttpStatusCode.OK, (await CreateController(f, c, "session_old")).StatusCode);
-        f.Cloud.ThrowOnGetFor("session_old", new Core.CloudSessions.CloudSessionApiException(500, "boom"));
-
-        var r = await CreateController(f, c, "session_new");
-
-        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
-        var body = await ReadJson(r);
-        Assert.Equal("session_new", body.GetProperty("sessionId").GetString());
-        Assert.Contains("session_old", body.GetProperty("warning").GetString());
-        Assert.Equal("session_new", f.Services.GetRequiredService<ControllerManager>().CurrentId);
+        f.Services.GetRequiredService<ControllerRegistry>()
+            .Upsert(new ControllerEntry(id, "controller-2612011430", "do it", DateTimeOffset.UtcNow));
+        return Task.CompletedTask;
     }
 
     [Fact]
@@ -191,54 +64,6 @@ public class HubApiTests
         var r = await f.CreateClient().PostAsJsonAsync("/api/hub/controller/adopt", new { sessionId = "session_ctl1" });
         Assert.Equal(HttpStatusCode.NotFound, r.StatusCode);
         Assert.Empty(f.Owner.Sent);
-    }
-
-    [Fact]
-    public async Task Controller_Find_Live_200()
-    {
-        using var f = new FyrdFactory();
-        var c = f.CreateClient();
-        await CreateController(f, c);
-        var r = await c.PostAsync("/api/hub/controller", null);
-        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
-        Assert.Equal("session_ctl1", (await ReadJson(r)).GetProperty("sessionId").GetString());
-        Assert.Empty(f.Cloud.Created);
-    }
-
-    [Fact]
-    public async Task Controller_Find_None_404()
-    {
-        using var f = new FyrdFactory();
-        var r = await f.CreateClient().PostAsync("/api/hub/controller", null);
-        Assert.Equal(HttpStatusCode.NotFound, r.StatusCode);
-        Assert.Equal("No Controller yet. Create one from the Sessions screen.",
-            (await ReadJson(r)).GetProperty("detail").GetString());
-        Assert.Empty(f.Cloud.Created);
-    }
-
-    [Fact]
-    public async Task Controller_Find_Archived_404AndCleared()
-    {
-        using var f = new FyrdFactory();
-        var c = f.CreateClient();
-        await CreateController(f, c);
-        f.Cloud.SetSession(Core.Tests.FakeCloudSessions.Session("session_ctl1", "archived"));
-        var r = await c.PostAsync("/api/hub/controller", null);
-        Assert.Equal(HttpStatusCode.NotFound, r.StatusCode);
-        Assert.Null(f.Services.GetRequiredService<ControllerManager>().CurrentId);
-    }
-
-    [Fact]
-    public async Task Controller_Retire_ArchivesAndClears_204()
-    {
-        using var f = new FyrdFactory();
-        var c = f.CreateClient();
-        await CreateController(f, c);
-        var r = await c.PostAsync("/api/hub/controller/retire", null);
-        Assert.Equal(HttpStatusCode.NoContent, r.StatusCode);
-        Assert.Equal(["session_ctl1"], f.Cloud.Archived);
-        Assert.Null(f.Services.GetRequiredService<ControllerManager>().CurrentId);
-        Assert.Empty(f.Cloud.Created);
     }
 
     [Fact]

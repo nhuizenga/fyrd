@@ -78,6 +78,7 @@ builder.Services.AddSingleton(sp => new SessionSkills(sp.GetRequiredService<Fyrd
         ?? DefaultDir("skills"))));
 builder.Services.AddSingleton<HubMemory>();
 builder.Services.AddSingleton<PendingMemory>();
+builder.Services.AddSingleton<ControllerRegistry>();
 builder.Services.AddSingleton<ControllerManager>();
 builder.Services.AddSingleton<HubState>();
 builder.Services.AddSingleton<NotificationDismissals>();

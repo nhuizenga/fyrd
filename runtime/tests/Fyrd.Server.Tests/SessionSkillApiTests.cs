@@ -257,7 +257,7 @@ public class SessionSkillApiTests
         var controller = f.Services.GetRequiredService<ControllerManager>();
         string BuilderBlock()
         {
-            var message = controller.BuildPrompt().Prompt;
+            var message = controller.BuildOpeningPrompt("x");
             var start = message.IndexOf("<peasant-persona id=\"builder\"", StringComparison.Ordinal);
             return message[start..message.IndexOf("</peasant-persona>", start, StringComparison.Ordinal)];
         }
@@ -266,14 +266,12 @@ public class SessionSkillApiTests
         Assert.EndsWith(">" + await BuilderPrompt(c), inline, StringComparison.Ordinal);
         Assert.Contains("# Stacked pull requests\n", inline, StringComparison.Ordinal);
         Assert.Contains("POST /repos/{owner}/{repo}/stacks", inline, StringComparison.Ordinal);
-        var inlineHash = controller.BuildPrompt().InstructionsHash;
 
         Assert.Equal(HttpStatusCode.OK, (await Confirm(c)).StatusCode);
         var installed = BuilderBlock();
         Assert.EndsWith(">" + await BuilderPrompt(c), installed, StringComparison.Ordinal);
         Assert.Contains($"\n- `fyrd:{Stacks}`: Stacked pull requests: ", installed, StringComparison.Ordinal);
         Assert.DoesNotContain("POST /repos/{owner}/{repo}/stacks", installed, StringComparison.Ordinal);
-        Assert.NotEqual(inlineHash, controller.BuildPrompt().InstructionsHash);
 
         await c.PutAsJsonAsync("/api/hub/session-skills/fyrd-mine", Skill());
         Assert.EndsWith("\n\n# Mine\n\nMy rule.", BuilderBlock(), StringComparison.Ordinal);

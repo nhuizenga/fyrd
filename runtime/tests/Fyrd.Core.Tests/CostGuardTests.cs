@@ -17,7 +17,7 @@ public sealed class CostGuardTests : IDisposable
     private readonly FakeOwnerMessages _owner = new();
     private readonly FixedTime _time = new(DateTimeOffset.Parse("2026-11-01T12:00:00Z"));
     private readonly ConfigStore _config;
-    private readonly ControllerManager _controller;
+    private readonly ControllerRegistry _registry;
     private readonly CostLedger _ledger;
     private readonly CostGuard _guard;
 
@@ -27,9 +27,9 @@ public sealed class CostGuardTests : IDisposable
         PersonaSeedFile.Write(_seeds, "controller", "Controller", "claude-opus-5-5", true, "Control.");
         _config = new ConfigStore(_home.Paths);
         _config.Save(new FyrdConfig(EnvironmentId: "env_abc123", TimeZone: "UTC"));
-        _controller = new ControllerManager(_cloud, _owner, new HubPersonas(_home.Paths, _seeds), new HubMemory(_home.Paths), _config, _home.Paths);
+        _registry = new ControllerRegistry(_home.Paths);
         _ledger = new CostLedger(_home.Paths, _config, _time);
-        _guard = new CostGuard(_ledger, _config, _cloud, _owner, _controller);
+        _guard = new CostGuard(_ledger, _config, _cloud, _owner, _registry);
     }
 
     public void Dispose()
@@ -38,12 +38,12 @@ public sealed class CostGuardTests : IDisposable
         if (Directory.Exists(_seeds)) Directory.Delete(_seeds, true);
     }
 
-    private async Task CreateController()
+    /// <summary>Registers <paramref name="id"/> as a controller Fyrd launched.</summary>
+    private Task CreateController(string id = Ctl)
     {
-        _cloud.SetSession(FakeCloudSessions.Session(Ctl));
-        _owner.CreatedIds.Enqueue(Ctl);
-        await _controller.CreateAsync(default);
-        _owner.Sent.Clear();
+        _cloud.SetSession(FakeCloudSessions.Session(id));
+        _registry.Upsert(new ControllerEntry(id, "controller-" + id, "", _time.GetUtcNow()));
+        return Task.CompletedTask;
     }
 
     private void Spend(string id, decimal cost, string uuid = "")

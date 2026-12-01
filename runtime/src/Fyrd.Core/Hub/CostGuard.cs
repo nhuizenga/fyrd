@@ -12,7 +12,7 @@ public sealed record CostPass(IReadOnlyDictionary<string, HubCostView> Views, Hu
 /// Controller is told once; the fyrd at its limit blocks every session but the Controller (no interrupts) and the
 /// Controller is told once. The Controller itself is never blocked or interrupted.
 /// </summary>
-public sealed class CostGuard(CostLedger ledger, ConfigStore config, ICloudSessions cloud, IOwnerMessages owner, ControllerManager controller)
+public sealed class CostGuard(CostLedger ledger, ConfigStore config, ICloudSessions cloud, IOwnerMessages owner, ControllerRegistry registry)
 {
     public const decimal ExtendThreshold = 0.9m;
     public static readonly IReadOnlyList<decimal> ExtendAmounts = [25m, 100m];
@@ -21,7 +21,6 @@ public sealed class CostGuard(CostLedger ledger, ConfigStore config, ICloudSessi
     public CostPass Build(IReadOnlyCollection<string> liveIds)
     {
         var cfg = config.Load();
-        var controllerId = controller.CurrentId;
         var live = liveIds.ToHashSet(StringComparer.Ordinal);
         var costs = live.ToDictionary(id => id, ledger.TodayCost, StringComparer.Ordinal);
         var total = costs.Values.Sum(c => c.Cost) + ledger.ArchivedToday(live);
@@ -31,7 +30,7 @@ public sealed class CostGuard(CostLedger ledger, ConfigStore config, ICloudSessi
         foreach (var (id, c) in costs)
         {
             if (!c.HasData) continue;
-            var exempt = id == controllerId;
+            var exempt = registry.IsLaunched(id);
             var limit = cfg.SessionDailyLimitUsd + ledger.ExtraUsd(id);
             var ratio = (double)(c.Cost / limit);
             var blocked = exempt ? null
@@ -81,7 +80,7 @@ public sealed class CostGuard(CostLedger ledger, ConfigStore config, ICloudSessi
             if (views.TryGetValue(id, out var v)) ledger.Record(id, title, v.CostToday);
 
         var cfg = config.Load();
-        var controllerId = controller.CurrentId;
+        var controllerId = registry.List().FirstOrDefault(e => e.Launched)?.SessionId;
         string? error = null;
 
         foreach (var (id, title) in live)

@@ -14,6 +14,7 @@ public sealed class HubRunnerTests : IDisposable
     private readonly FixedTime _time = new(DateTimeOffset.Parse("2026-10-31T12:00:00Z"));
     private readonly HubMemory _memory;
     private readonly HubPersonas _personas;
+    private readonly ControllerRegistry _registry;
     private ControllerManager _controller;
     private readonly HubState _state = new();
     private readonly CostLedger _ledger;
@@ -30,9 +31,10 @@ public sealed class HubRunnerTests : IDisposable
         _personas = new HubPersonas(_home.Paths, _seeds);
         var config = new ConfigStore(_home.Paths);
         config.Save(new FyrdConfig(EnvironmentId: "env_abc123"));
-        _controller = new ControllerManager(_cloud, _owner, _personas, _memory, config, _home.Paths);
+        _registry = new ControllerRegistry(_home.Paths);
+        _controller = new ControllerManager(_owner, _cloud, _personas, _memory, config, _home.Paths, _registry);
         _ledger = new CostLedger(_home.Paths, config, _time);
-        _guard = new CostGuard(_ledger, config, _cloud, _owner, _controller);
+        _guard = new CostGuard(_ledger, config, _cloud, _owner, _registry);
     }
 
     public void Dispose()
@@ -41,21 +43,9 @@ public sealed class HubRunnerTests : IDisposable
         if (Directory.Exists(_seeds)) Directory.Delete(_seeds, true);
     }
 
-    private string _skillsDir = "";
-    private ControllerManager WithSkills()
-    {
-        _skillsDir = Path.Combine(_seeds, "skills", "build");
-        Directory.CreateDirectory(_skillsDir);
-        File.WriteAllText(Path.Combine(_skillsDir, "SKILL.md"), "---\nname: build\ndescription: \"d\"\nkind: controller-skill\n---\n# build\nv1");
-        var config = new ConfigStore(_home.Paths);
-        _controller = new ControllerManager(_cloud, _owner, _personas, _memory, config, _home.Paths, null, new HubSkills(Path.Combine(_seeds, "skills")));
-        _guard = new CostGuard(_ledger, config, _cloud, _owner, _controller);
-        return _controller;
-    }
-
     // Tests that are not about the PR wait let the refresh finish, so they never depend on the wall clock.
     private HubRunner Make(IGitHub? gh = null) =>
-        new(_cloud, _memory, _personas, _controller, _state, _home.Paths, _time, _ledger, _guard, _pending, _owner,
+        new(_cloud, _memory, _personas, _registry, _controller, _state, _home.Paths, _time, _ledger, _guard, _pending, _owner,
             gh is null ? null : new OwnedPullRequests(gh, _time), prWait: Timeout.InfiniteTimeSpan);
 
     private static CloudSession Hub(string id, string title, string status = "idle", string? role = null,
@@ -66,12 +56,14 @@ public sealed class HubRunnerTests : IDisposable
         return new CloudSession(id, title, status, "connected", null, tags, JsonDocument.Parse(raw).RootElement.Clone());
     }
 
-    /// <summary>Creates an untagged Controller session through the owner's CLI, then forgets the prompt Fyrd sent it.</summary>
+    /// <summary>Launches an untagged controller session through the owner's CLI, then forgets the prompt Fyrd sent it.</summary>
     private async Task CreateController(string id, string title, string status = "idle")
     {
         _cloud.SetSession(new CloudSession(id, title, status, "connected", null, [], FakeCloudSessions.Empty));
         _owner.CreatedIds.Enqueue(id);
-        await _controller.CreateAsync(default);
+        var done = await _controller.LaunchAsync(
+            new ControllerLaunch("launch_" + id, "controller-x", "do it", "claude-sonnet-5-5", _time.GetUtcNow()), "do it", default);
+        Assert.Null(done.Error);
         _owner.Sent.Clear();
     }
 
@@ -356,7 +348,7 @@ public sealed class HubRunnerTests : IDisposable
         _cloud.AddAssistantEvent("n1", "a1", "Still open: who owns the titan-lens namespace in CODEOWNERS?");
         _cloud.AddEvent("n1", new SessionEvent("r1", "result", DateTimeOffset.UnixEpoch, null, FakeCloudSessions.Empty));
         var dismissals = new NotificationDismissals(_home.Paths);
-        var runner = new HubRunner(_cloud, _memory, _personas, _controller, _state, _home.Paths, _time, _ledger, _guard,
+        var runner = new HubRunner(_cloud, _memory, _personas, _registry, _controller, _state, _home.Paths, _time, _ledger, _guard,
             _pending, _owner, null, dismissals);
 
         await runner.PollOnceAsync(default);
@@ -412,202 +404,6 @@ public sealed class HubRunnerTests : IDisposable
         await Make().PollOnceAsync(default);
 
         Assert.Single(_state.Questions);
-    }
-
-    [Fact]
-    public async Task Poll_SkillChanged_PostsOneRefresh_ThenNothing_AndCreateDoesNotDoublePost()
-    {
-        WithSkills();
-        await CreateController("session_ctl", "controller");
-        _cloud.SetByTag("fyrd-hub");
-        var runner = Make();
-        await runner.PollOnceAsync(default);
-        Assert.Empty(_owner.Sent);
-
-        File.WriteAllText(Path.Combine(_skillsDir, "SKILL.md"), "---\nname: build\ndescription: \"d\"\nkind: controller-skill\n---\n# build\nv2");
-        await runner.PollOnceAsync(default);
-        await runner.PollOnceAsync(default);
-
-        var sent = Assert.Single(_owner.Sent);
-        Assert.Equal("session_ctl", sent.SessionId);
-        Assert.StartsWith(ControllerManager.PromptPreamble, sent.Text);
-        Assert.Contains("<controller-skill name=\"fyrd:build\"", sent.Text);
-        Assert.Contains("v2", sent.Text);
-        Assert.Equal(_controller.InstructionsHash(), _controller.PostedInstructionsHash);
-    }
-
-    [Theory]
-    [InlineData("running")]
-    [InlineData("requires_action")]
-    public async Task Poll_SkillChanged_ControllerBusy_WaitsForIdle(string status)
-    {
-        WithSkills();
-        await CreateController("session_ctl", "controller");
-        _cloud.SetByTag("fyrd-hub");
-        File.WriteAllText(Path.Combine(_skillsDir, "SKILL.md"), "---\nname: build\ndescription: \"d\"\nkind: controller-skill\n---\n# build\nv2");
-        _cloud.SetSession(new CloudSession("session_ctl", "controller", status, "connected", null, [], FakeCloudSessions.Empty));
-        var runner = Make();
-        await runner.PollOnceAsync(default);
-        Assert.Empty(_owner.Sent);
-
-        _cloud.SetSession(new CloudSession("session_ctl", "controller", "idle", "connected", null, [], FakeCloudSessions.Empty));
-        await runner.PollOnceAsync(default);
-        Assert.Single(_owner.Sent);
-    }
-
-    [Fact]
-    public async Task Poll_SkillChanged_ControllerArchived_NoRefresh()
-    {
-        WithSkills();
-        await CreateController("session_ctl", "controller");
-        _cloud.SetByTag("fyrd-hub");
-        File.WriteAllText(Path.Combine(_skillsDir, "SKILL.md"), "---\nname: build\ndescription: \"d\"\nkind: controller-skill\n---\n# build\nv2");
-        _cloud.SetSession(new CloudSession("session_ctl", "controller", "archived", "connected", null, [], FakeCloudSessions.Empty));
-        await Make().PollOnceAsync(default);
-        Assert.Empty(_owner.Sent);
-    }
-
-    [Fact]
-    public async Task Poll_StateFromBeforeUpgrade_NoInstructionsHash_SendsOneRefresh()
-    {
-        await CreateController("session_ctl", "controller");
-        _controller.PostedInstructionsHash = null; // as in a controller.json written before this feature
-        _cloud.SetByTag("fyrd-hub");
-        var runner = Make();
-        await runner.PollOnceAsync(default);
-        await runner.PollOnceAsync(default);
-        var sent = Assert.Single(_owner.Sent);
-        Assert.StartsWith(ControllerManager.PromptPreamble, sent.Text);
-    }
-
-    [Fact]
-    public async Task Poll_SkillsDirMissing_DoesNotStripSkills()
-    {
-        WithSkills();
-        await CreateController("session_ctl", "controller");
-        _cloud.SetByTag("fyrd-hub");
-        Directory.Delete(Path.Combine(_seeds, "skills"), true);
-        await Make().PollOnceAsync(default);
-        Assert.Empty(_owner.Sent);
-    }
-
-    [Fact]
-    public async Task Poll_SkillFileUnparseable_ReportsErrorAndSendsNothing()
-    {
-        WithSkills();
-        await CreateController("session_ctl", "controller");
-        _cloud.SetByTag("fyrd-hub");
-        File.WriteAllText(Path.Combine(_skillsDir, "SKILL.md"), "half written, no front matter");
-        await Make().PollOnceAsync(default);
-        Assert.Empty(_owner.Sent);
-        Assert.Contains("controller update", _state.LastError);
-    }
-
-    [Fact]
-    public async Task Poll_PersonaModelChanged_RefreshesInstructions_AndCarriesMemory()
-    {
-        await CreateController("session_ctl", "controller");
-        _cloud.SetByTag("fyrd-hub");
-        _memory.Add(HubMemory.Shared, "Remember me.", "owner", _time.GetUtcNow());
-        var runner = Make();
-        await runner.PollOnceAsync(default); // posts the memory update
-        _owner.Sent.Clear();
-
-        _personas.SetModel("builder", "claude-opus-5-5");
-        await runner.PollOnceAsync(default);
-        var sent = Assert.Single(_owner.Sent);
-        Assert.Contains("<peasant-persona id=\"builder\" name=\"Builder\" model=\"claude-opus-5-5\">", sent.Text);
-        Assert.Contains("Remember me.", sent.Text);
-        await runner.PollOnceAsync(default);
-        Assert.Single(_owner.Sent);
-    }
-
-    [Fact]
-    public async Task Poll_MemoryChanged_PostsUpdateToControllerOnce()
-    {
-        await CreateController("session_ctl", "controller");
-        _cloud.SetByTag("fyrd-hub");
-        var runner = Make();
-        await runner.PollOnceAsync(default);
-        Assert.Empty(_owner.Sent);
-
-        _memory.Add(HubMemory.Shared, "Ship on Fridays is fine.", "owner", _time.GetUtcNow());
-        await runner.PollOnceAsync(default);
-        await runner.PollOnceAsync(default);
-
-        var sent = Assert.Single(_owner.Sent);
-        Assert.Equal("session_ctl", sent.SessionId);
-        Assert.StartsWith("Fyrd memory update.", sent.Text);
-        Assert.Contains("Ship on Fridays is fine.", sent.Text);
-    }
-
-    [Fact]
-    public async Task Poll_MemoryChanged_ControllerRunning_StillPostsViaOwnerPath()
-    {
-        await CreateController("session_ctl", "controller");
-        _cloud.SetSession(new CloudSession("session_ctl", "controller", "running", "connected", null, [], FakeCloudSessions.Empty));
-        _cloud.SetByTag("fyrd-hub");
-        _memory.Add(HubMemory.Shared, "Ship on Fridays is fine.", "owner", _time.GetUtcNow());
-
-        await Make().PollOnceAsync(default);
-
-        var sent = Assert.Single(_owner.Sent);
-        Assert.Equal("session_ctl", sent.SessionId);
-        Assert.StartsWith("Fyrd memory update.", sent.Text);
-    }
-
-    [Fact]
-    public async Task Poll_InstructionsRefreshFails_MemoryUpdateStillPosted()
-    {
-        WithSkills();
-        await CreateController("session_ctl", "controller");
-        _cloud.SetByTag("fyrd-hub");
-        File.WriteAllText(Path.Combine(_skillsDir, "SKILL.md"), "---\nname: build\ndescription: \"d\"\nkind: controller-skill\n---\n# build\nv2");
-        _memory.Add(HubMemory.Shared, "Ship on Fridays is fine.", "owner", _time.GetUtcNow());
-        _owner.ThrowOnNextCall(new OwnerMessageException("claude timed out"));
-
-        await Make().PollOnceAsync(default);
-
-        // The refresh (first send) failed; the memory update (second send) still went out.
-        var sent = Assert.Single(_owner.Sent);
-        Assert.StartsWith("Fyrd memory update.", sent.Text);
-    }
-
-    [Fact]
-    public async Task Poll_CreateDuringPass_NoMemoryPostToOldController()
-    {
-        await CreateController("session_old", "controller");
-        _cloud.SetByTag("fyrd-hub");
-        _memory.Add(HubMemory.Shared, "Ship on Fridays is fine.", "owner", _time.GetUtcNow());
-        _cloud.SetSession(new CloudSession("session_new", "controller", "idle", "connected", null, [], FakeCloudSessions.Empty));
-        string? createdHash = null;
-        _cloud.BeforeNextListEvents = async () =>
-        {
-            _owner.CreatedIds.Enqueue("session_new");
-            await _controller.CreateAsync(default);
-            createdHash = _controller.PostedMemoryHash;
-            _memory.Add(HubMemory.Shared, "Edited after the create.", "owner", _time.GetUtcNow());
-        };
-
-        await Make().PollOnceAsync(default);
-
-        // Only the new Controller's opening prompt was sent; the pass neither posted to the old one nor took its hash.
-        var sent = Assert.Single(_owner.Sent);
-        Assert.Equal("session_new", sent.SessionId);
-        Assert.Equal(createdHash, _controller.PostedMemoryHash);
-    }
-
-    [Fact]
-    public async Task Poll_ControllerArchived_NoMemoryPost()
-    {
-        await CreateController("session_ctl", "controller");
-        _cloud.SetSession(new CloudSession("session_ctl", "controller", "archived", "connected", null, [], FakeCloudSessions.Empty));
-        _cloud.SetByTag("fyrd-hub");
-        _memory.Add(HubMemory.Shared, "Ship on Fridays is fine.", "owner", _time.GetUtcNow());
-
-        await Make().PollOnceAsync(default);
-
-        Assert.Empty(_owner.Sent);
     }
 
     [Fact]
@@ -781,7 +577,7 @@ public sealed class HubRunnerTests : IDisposable
         stub.ByRepo["acme/widgets"] = [new("https://github.com/acme/widgets/pull/9", "fyrd/shared-memory")];
         var gh = new GatedGitHub(stub);
         _cloud.SetByTag("fyrd-hub", Hub("s1", "builder-1", "idle", role: "builder", raw: LiveBuilderRaw));
-        var runner = new HubRunner(_cloud, _memory, _personas, _controller, _state, _home.Paths, _time, _ledger, _guard,
+        var runner = new HubRunner(_cloud, _memory, _personas, _registry, _controller, _state, _home.Paths, _time, _ledger, _guard,
             _pending, _owner, new OwnedPullRequests(gh, _time), prWait: TimeSpan.FromMilliseconds(20));
 
         await runner.PollOnceAsync(default).WaitAsync(TimeSpan.FromSeconds(10));
@@ -1136,7 +932,7 @@ public sealed class HubRunnerTests : IDisposable
         File.Delete(SessionPrsFile);
         _cloud.AddAssistantEvent("session_s1", "e2", PrBlock("https://github.com/acme/widgets/pull/13"));
         var restarted = new HubState();
-        await new HubRunner(_cloud, _memory, _personas, _controller, restarted, _home.Paths, _time, _ledger, _guard, _pending, _owner)
+        await new HubRunner(_cloud, _memory, _personas, _registry, _controller, restarted, _home.Paths, _time, _ledger, _guard, _pending, _owner)
             .PollOnceAsync(default);
 
         Assert.Equal(["https://github.com/acme/widgets/pull/13"], restarted.Sessions.Single().PullRequests);
@@ -1179,7 +975,7 @@ public sealed class HubRunnerTests : IDisposable
         Assert.Equal(SessionPullRequests.FromBranch, cached["https://github.com/acme/widgets/pull/10"]);
         // A restart still shows them from the cache, even before GitHub is read.
         var fresh = new HubState();
-        await new HubRunner(_cloud, _memory, _personas, _controller, fresh, _home.Paths, _time, _ledger, _guard, _pending, _owner).PollOnceAsync(default);
+        await new HubRunner(_cloud, _memory, _personas, _registry, _controller, fresh, _home.Paths, _time, _ledger, _guard, _pending, _owner).PollOnceAsync(default);
         Assert.Equal(3, fresh.Sessions.Single().PullRequests.Count);
     }
 

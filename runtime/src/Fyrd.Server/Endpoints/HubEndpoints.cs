@@ -14,7 +14,6 @@ internal static partial class HubEndpoints
     private const int MaxText = 20_000;
     private const string ResumeText = "Continue where you left off.";
     private const int MaxTitle = 200;
-    private const string NoController = "No Controller yet. Create one from the Sessions screen.";
     private const string NotPending = "This question is no longer waiting for an answer.";
     private const string SessionBlocked = "This session reached its daily spend limit.";
     private const string FyrdBlocked = "Fyrd reached its daily spend limit.";
@@ -34,15 +33,8 @@ internal static partial class HubEndpoints
     {
         var group = app.MapGroup("/api/hub");
 
-        group.MapGet("/state", (HubState state, ControllerManager controller, PendingMemory pending, SessionProgress progress, GitHubSignIn gitHub, StackMergeJobs stackMerges) => ApiErrors.Run(() =>
+        group.MapGet("/state", (HubState state, ControllerManager controllers, PendingMemory pending, SessionProgress progress, GitHubSignIn gitHub, StackMergeJobs stackMerges) => ApiErrors.Run(() =>
         {
-            // A Controller the last poll listed as live (a stored id archived elsewhere is a dead link), or one created
-            // after the last poll, which no poll has had the chance to list yet.
-            var stored = controller.CurrentId;
-            var id = stored is not null
-                     && (state.Sessions.Any(s => s.Id == stored)
-                         || (controller.CreatedAt is { } createdAt && (state.LastPollAt is not { } polled || polled < createdAt)))
-                ? stored : null;
             return Results.Ok(new
             {
                 sessions = state.Sessions,
@@ -61,32 +53,10 @@ internal static partial class HubEndpoints
                 pendingMemory = pending.Count,
                 // Each session's current live-only progress line (a tool in use, the reply so far), for sessions nobody has open.
                 progress = progress.Snapshot(),
-                controller = id is null ? null : new { sessionId = id, url = "https://claude.ai/code/" + id },
+                // Controller launches no poll has listed yet: starting…, or failed until the owner dismisses them.
+                launches = controllers.Launches,
             });
         }));
-
-        group.MapPost("/controller", (ControllerManager controller, CancellationToken ct) =>
-            Cloud(async () => await controller.FindAsync(ct) is { } info
-                ? Results.Ok(info)
-                : Results.Problem(NoController, statusCode: StatusCodes.Status404NotFound)));
-
-        // Fyrd creates the Controller through the owner's claude CLI, so it is the owner's session and its opening prompt is
-        // the owner's turn. Not tied to the request: a closed tab must not kill the CLI half way through creating it.
-        group.MapPost("/controller/create", (ControllerManager controller, HubState state) =>
-            Cloud(async () =>
-            {
-                var info = await controller.CreateAsync(CancellationToken.None);
-                state.RequestPoll();
-                return Results.Ok(info);
-            }));
-
-        group.MapPost("/controller/retire", (ControllerManager controller, CancellationToken ct) =>
-            Cloud(async () =>
-            {
-                await controller.RetireAsync(ct);
-                return Results.NoContent();
-            }));
-
 
         // Live transcript: relays the cloud session's own event stream as Server-Sent Events of TranscriptItems.
         group.MapGet("/sessions/{id}/stream", async (string id, HttpContext http, HubState state, ICloudSessions cloud,
@@ -758,7 +728,7 @@ internal static partial class HubEndpoints
         {
             return Results.Problem(e.Message, statusCode: StatusCodes.Status400BadRequest);
         }
-        catch (ControllerBusyException e)
+        catch (SessionCapException e)
         {
             return Results.Problem(e.Message, statusCode: StatusCodes.Status409Conflict);
         }
