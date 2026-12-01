@@ -61,6 +61,7 @@ public sealed partial class ControllerManager
     private readonly object _lock = new();
     /// <summary>Launches by pending id, with whether each has finished (succeeded or failed).</summary>
     private readonly Dictionary<string, (ControllerLaunch Launch, bool Done)> _launches = new(StringComparer.Ordinal);
+    private readonly List<Task> _running = [];
 
     /// <param name="state">When given, a finished launch requests a poll, so the new controller shows without waiting.</param>
     public ControllerManager(IOwnerMessages owner, ICloudSessions cloud, HubPersonas personas, HubMemory memory,
@@ -137,8 +138,19 @@ public sealed partial class ControllerManager
             _launches[pending.PendingId] = (pending, false);
         }
         // Not tied to the request: a closed tab must not stop the CLI half way through creating the session.
-        _ = Task.Run(() => RunAsync(pending, prompt, CancellationToken.None));
+        var run = Task.Run(() => RunAsync(pending, prompt, CancellationToken.None));
+        lock (_lock)
+        {
+            _running.RemoveAll(t => t.IsCompleted);
+            _running.Add(run);
+        }
         return pending;
+    }
+
+    /// <summary>Completes once every launch <see cref="Start"/> began has finished (for shutdown and tests).</summary>
+    public Task WhenIdle()
+    {
+        lock (_lock) return Task.WhenAll(_running.ToList());
     }
 
     /// <summary>Runs both launch steps for <paramref name="pending"/> and returns how it ended (also kept in <see cref="Launches"/>).</summary>

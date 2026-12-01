@@ -172,6 +172,7 @@ public sealed class ControllerManagerTests : IDisposable
         for (var i = 0; i < 500 && _owner.Created.Count < 2; i++) await Task.Delay(10);
         Assert.Equal(2, _owner.Created.Count);
         _owner.HoldCreate.SetResult();
+        await m.WhenIdle();
 
         for (var i = 0; i < 500 && _registry.List().Count(e => e.Delivered) < 2; i++) await Task.Delay(10);
         Assert.Equal(["session_a", "session_b"], _registry.List().Select(e => e.SessionId).Order());
@@ -180,7 +181,7 @@ public sealed class ControllerManagerTests : IDisposable
     }
 
     [Fact]
-    public void Launch_TwoInSameMinute_GetDistinctNames()
+    public async Task Launch_TwoInSameMinute_GetDistinctNames()
     {
         _owner.HoldCreate = new TaskCompletionSource();
         var m = Make();
@@ -189,16 +190,19 @@ public sealed class ControllerManagerTests : IDisposable
         Assert.Equal("controller-2612011430", a.Name);
         Assert.Equal("controller-2612011430-2", b.Name);
         _owner.HoldCreate.SetResult();
+        await m.WhenIdle();
     }
 
     [Fact]
-    public void Start_NameTakenByRegisteredController_GetsSuffix()
+    public async Task Start_NameTakenByRegisteredController_GetsSuffix()
     {
         _registry.Upsert(new ControllerEntry("session_old", "controller-2612011430", "", Now));
         _owner.HoldCreate = new TaskCompletionSource();
-        var a = Make().Start(new LaunchRequest("claude-sonnet-5-5", "one"), 0);
+        var m = Make();
+        var a = m.Start(new LaunchRequest("claude-sonnet-5-5", "one"), 0);
         Assert.Equal("controller-2612011430-2", a.Name);
         _owner.HoldCreate.SetResult();
+        await m.WhenIdle();
     }
 
     [Fact]
@@ -210,7 +214,7 @@ public sealed class ControllerManagerTests : IDisposable
     }
 
     [Fact]
-    public void Start_AtCap_ThrowsSessionCapWithCount()
+    public async Task Start_AtCap_ThrowsSessionCapWithCount()
     {
         _config.Save(_config.Load() with { SessionCap = 3 });
         _owner.HoldCreate = new TaskCompletionSource();
@@ -222,6 +226,7 @@ public sealed class ControllerManagerTests : IDisposable
         Assert.Equal("3/3 sessions live", e.Message);
         Assert.Single(m.Launches);
         _owner.HoldCreate.SetResult();
+        await m.WhenIdle();
     }
 
     [Theory]
@@ -288,13 +293,14 @@ public sealed class ControllerManagerTests : IDisposable
     }
 
     [Fact]
-    public void Dismiss_InFlight_ReturnsFalse()
+    public async Task Dismiss_InFlight_ReturnsFalse()
     {
         _owner.HoldCreate = new TaskCompletionSource();
         var m = Make();
         var l = m.Start(new LaunchRequest("claude-sonnet-5-5", "x"), 0);
         Assert.False(m.Dismiss(l.PendingId));
         _owner.HoldCreate.SetResult();
+        await m.WhenIdle();
     }
 
     [Fact]
