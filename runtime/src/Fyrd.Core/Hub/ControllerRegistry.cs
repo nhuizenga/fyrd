@@ -8,7 +8,7 @@ namespace Fyrd.Core.Hub;
 /// <param name="Summary">The first line of its launch instructions; empty when Fyrd didn't launch it.</param>
 /// <param name="Launched">Fyrd launched it (or it was the migrated singleton). False for a session first seen only by its
 /// <c>fyrd-role-controller</c> tag: it is known for cascade, but gets no controller privileges.</param>
-/// <param name="Delivered">Its opening prompt was sent.</param>
+/// <param name="Delivered">Its opening prompt was sent (or may have been: the send timed out). Privileges need it.</param>
 public sealed record ControllerEntry(string SessionId, string Name, string Summary, DateTimeOffset LaunchedAt,
     bool Launched = true, bool Delivered = true);
 
@@ -38,8 +38,11 @@ public sealed partial class ControllerRegistry
 
     public bool Contains(string sessionId) => Get(sessionId) is not null;
 
-    /// <summary>Registered and launched by Fyrd: the only controllers that get controller privileges.</summary>
-    public bool IsLaunched(string sessionId) => Get(sessionId) is { Launched: true };
+    /// <summary>
+    /// Registered, launched by Fyrd and its opening message delivered (or possibly delivered, after a send timed out): the
+    /// only controllers that get controller privileges. A session whose opening message never landed is not a controller.
+    /// </summary>
+    public bool IsLaunched(string sessionId) => Get(sessionId) is { Launched: true, Delivered: true };
 
     /// <summary>Adds the entry, or replaces the one with its id in place; writes the file atomically.</summary>
     public void Upsert(ControllerEntry entry)

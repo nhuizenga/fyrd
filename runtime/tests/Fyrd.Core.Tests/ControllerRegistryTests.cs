@@ -40,6 +40,17 @@ public sealed class ControllerRegistryTests : IDisposable
     }
 
     [Fact]
+    public void IsLaunched_FalseUntilTheOpeningMessageIsDelivered()
+    {
+        var r = new ControllerRegistry(_home.Paths);
+        r.Upsert(new ControllerEntry("session_u", "u", "", T, Launched: true, Delivered: false));
+        Assert.False(r.IsLaunched("session_u"));
+        Assert.True(r.Contains("session_u"));
+        r.Upsert(new ControllerEntry("session_u", "u", "", T, Launched: true, Delivered: true));
+        Assert.True(r.IsLaunched("session_u"));
+    }
+
+    [Fact]
     public void Remove_DropsOnlyThatId()
     {
         var r = new ControllerRegistry(_home.Paths);

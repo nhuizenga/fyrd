@@ -146,6 +146,7 @@ public sealed class ControllerManagerTests : IDisposable
         Assert.Empty(_cloud.Archived);
         Assert.True(_registry.Contains(Ctl));
         Assert.True(_registry.Get(Ctl)!.Delivered);
+        Assert.True(_registry.IsLaunched(Ctl));
         Assert.Equal(Ctl, done.SessionId);
         Assert.Contains("The opening message may still have been delivered; open the session to check", done.Error);
         Assert.Equal(done, Assert.Single(m.Launches));
