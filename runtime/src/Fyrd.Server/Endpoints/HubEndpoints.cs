@@ -99,9 +99,8 @@ internal static partial class HubEndpoints
         // Raw event export: every saved event as JSONL (header line, one raw event per line, trailer line).
         group.MapGet("/sessions/{id}/export", (string id, HubState state, ICloudSessions cloud, TimeProvider time,
             ILoggerFactory logs, CancellationToken ct) =>
-            InHub(id, state, () => Cloud(async () =>
+            InHub(id, state, (view, _) => Cloud(async () =>
             {
-                var view = state.Sessions.First(s => s.Id == id);
                 var now = time.GetUtcNow();
                 // Everything that can fail early (session lookup, first page) runs before any byte is written,
                 // so it comes back as an ordinary problem response.
@@ -204,11 +203,10 @@ internal static partial class HubEndpoints
         // swarm with it: every session the last poll listed as its child, at once rather than on the next pass. A child
         // that fails (or is already gone) is left to the poll's cascade.
         group.MapPost("/sessions/{id}/archive", (string id, HubState state, ICloudSessions cloud, CancellationToken ct) =>
-            InHub(id, state, () => Cloud(async () =>
+            InHub(id, state, (session, sessions) => Cloud(async () =>
             {
-                var sessions = state.Sessions;
                 await cloud.ArchiveAsync(id, ct);
-                if (sessions.First(s => s.Id == id).Role == "controller")
+                if (session.Role == "controller")
                     foreach (var child in sessions.Where(s => s.ParentId == id && s.Id != id))
                     {
                         try { await cloud.ArchiveAsync(child.Id, ct); }
@@ -221,14 +219,14 @@ internal static partial class HubEndpoints
 
         // The console's pencil button: renames the session on claude.ai; the next poll shows the new title.
         group.MapPost("/sessions/{id}/rename", (string id, RenameBody? body, HubState state, ICloudSessions cloud, CancellationToken ct) =>
-            InHub(id, state, () => Cloud(async () =>
+            InHub(id, state, (session, _) => Cloud(async () =>
             {
                 var title = body?.Title?.Trim();
                 if (string.IsNullOrEmpty(title))
                     return Results.Problem("Title is required.", statusCode: StatusCodes.Status400BadRequest);
                 if (title.Length > MaxTitle)
                     return Results.Problem($"Title is at most {MaxTitle} characters.", statusCode: StatusCodes.Status400BadRequest);
-                if (state.Sessions.First(s => s.Id == id).Role == "controller")
+                if (session.Role == "controller")
                     return Results.Problem("The Controller can't be renamed.", statusCode: StatusCodes.Status409Conflict);
                 await cloud.RenameAsync(id, title, ct);
                 state.RequestPoll();
@@ -237,10 +235,10 @@ internal static partial class HubEndpoints
 
         // Pull requests the session opened: live status from GitHub, and the owner's ready / merge buttons.
         group.MapGet("/sessions/{id}/pull-requests", (string id, HubState state, IGitHub github, CancellationToken ct) =>
-            InHub(id, state, async () =>
+            InHub(id, state, async (session, _) =>
             {
                 if (!github.Configured) return NotConfigured();
-                var urls = state.Sessions.First(s => s.Id == id).PullRequests;
+                var urls = session.PullRequests;
                 var all = await Task.WhenAll(urls.Select(async url =>
                 {
                     try { return await github.GetAsync(url, ct); }
@@ -264,11 +262,11 @@ internal static partial class HubEndpoints
 
         // Merges a whole chain of stacked PRs, top down, waiting for checks between steps (a background job).
         group.MapPost("/sessions/{id}/pull-requests/merge-stack", (string id, PrBody? body, HubState state, IGitHub github, StackMergeJobs jobs, CancellationToken ct) =>
-            InHub(id, state, async () =>
+            InHub(id, state, async (session, _) =>
             {
                 if (!github.Configured) return NotConfigured();
                 var url = RequestedUrl(body);
-                var own = state.Sessions.First(s => s.Id == id).PullRequests;
+                var own = session.PullRequests;
                 if (!PullRequestUrl.IsValid(url) || !own.Contains(url!))
                     return Bad("That is not one of this session's pull requests.");
                 var (owner, repo, _) = PullRequestUrl.Parse(url!);
@@ -687,11 +685,11 @@ internal static partial class HubEndpoints
     /// <summary>Runs a PR action on one of this session's own pull requests, with its freshly read status.</summary>
     private static Task<IResult> PrAction(string id, PrBody? body, HubState state, IGitHub github, OwnedPullRequests owned, CancellationToken ct,
         Func<string, PullRequestStatus, Task<IResult>> action) =>
-        InHub(id, state, async () =>
+        InHub(id, state, async (session, _) =>
         {
             if (!github.Configured) return NotConfigured();
             var url = RequestedUrl(body);
-            if (!PullRequestUrl.IsValid(url) || !state.Sessions.First(s => s.Id == id).PullRequests.Contains(url!))
+            if (!PullRequestUrl.IsValid(url) || !session.PullRequests.Contains(url!))
                 return Bad("That is not one of this session's pull requests.");
             try
             {
@@ -724,7 +722,7 @@ internal static partial class HubEndpoints
 
     /// <summary>The session's PRs as the last poll listed them, with the freshly read one in place of its listed copy.</summary>
     private static IEnumerable<PullRequestStatus> StackedStatuses(HubState state, string id, PullRequestStatus current) =>
-        state.Sessions.First(s => s.Id == id).PullRequests
+        (state.Sessions.FirstOrDefault(s => s.Id == id)?.PullRequests ?? [])
             .Select(u => u == current.Url ? current : state.PullRequests.GetValueOrDefault(u))
             .OfType<PullRequestStatus>();
 
@@ -735,9 +733,20 @@ internal static partial class HubEndpoints
 
     /// <summary>Only sessions the last hub poll saw may be driven from the console.</summary>
     private static Task<IResult> InHub(string id, HubState state, Func<Task<IResult>> action) =>
-        state.Sessions.Any(s => s.Id == id)
-            ? action()
+        InHub(id, state, (_, _) => action());
+
+    /// <summary>
+    /// <see cref="InHub(string, HubState, Func{Task{IResult}})"/> that hands the action the session and the listing it was
+    /// found in: one snapshot, so a poll publishing in between can't make the action miss the session it was checked for.
+    /// </summary>
+    private static Task<IResult> InHub(string id, HubState state,
+        Func<HubSessionView, IReadOnlyList<HubSessionView>, Task<IResult>> action)
+    {
+        var sessions = state.Sessions;
+        return sessions.FirstOrDefault(s => s.Id == id) is { } session
+            ? action(session, sessions)
             : Task.FromResult(Results.Problem($"Session '{id}' is not a hub session.", statusCode: StatusCodes.Status404NotFound));
+    }
 
     /// <summary>Runs a cloud call; auth and API failures become 502, a missing hub setting becomes 400, a controller launch
     /// past <c>session_cap</c> becomes 409.</summary>

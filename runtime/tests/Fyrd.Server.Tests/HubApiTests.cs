@@ -245,6 +245,21 @@ public class HubApiTests
     }
 
     [Fact]
+    public async Task Archive_Controller_PollDropsItMidRequest_StillArchivesItsChildren()
+    {
+        using var f = new FyrdFactory();
+        var state = f.Services.GetRequiredService<HubState>();
+        state.Publish([Controller("session_c1"), ChildView("session_b1", "session_c1")], []);
+        // A poll lands while the request runs: the controller and its child are gone from the listing.
+        f.Cloud.OnArchive = id => { if (id == "session_c1") state.Publish([], []); };
+
+        var r = await f.CreateClient().PostAsync("/api/hub/sessions/session_c1/archive", null);
+
+        Assert.Equal(HttpStatusCode.NoContent, r.StatusCode);
+        Assert.Equal(["session_c1", "session_b1"], f.Cloud.Archived);
+    }
+
+    [Fact]
     public async Task Archive_Controller_ChildArchiveFails_Still204()
     {
         using var f = new FyrdFactory();
