@@ -6,8 +6,10 @@ namespace Fyrd.Core.Hub;
 
 /// <summary>
 /// One hub poll pass: captures <c>fyrd-remember</c> and <c>fyrd-prs</c> blocks from hub sessions, finds pending
-/// <c>AskUserQuestion</c> items, publishes the session list to <see cref="HubState"/>, and posts memory updates to the
-/// Controller. A peasant's <c>scope: shared</c> block goes to <see cref="PendingMemory"/> instead of shared memory; a
+/// <c>AskUserQuestion</c> items and publishes the session list, with each session's role and parent controller, to
+/// <see cref="HubState"/>. A controller is a session in the <see cref="ControllerRegistry"/> or one tagged
+/// <c>fyrd-role-controller</c>; only one Fyrd launched gets controller privileges. A peasant's (or a tag-only
+/// controller's) <c>scope: shared</c> block goes to <see cref="PendingMemory"/> instead of shared memory; a
 /// <c>fyrd-prs</c> block's PRs and the session's own PRs among those found on its branches (see <c>RememberOwned</c>)
 /// go to <see cref="SessionPullRequests"/>.
 /// Passes must run sequentially (the per-session windows and the cursor file are not locked).
@@ -34,6 +36,7 @@ public sealed partial class HubRunner(
     private const string HubTag = "fyrd-hub";
     private const string RoleTagPrefix = "fyrd-role-";
     private const string ControllerRole = "controller";
+    private const string ControllerRoleTag = RoleTagPrefix + ControllerRole;
     private const string RequiresAction = "requires_action";
     private const int RecentEvents = 200;
     private const int PageLimit = 100;
@@ -101,6 +104,12 @@ public sealed partial class HubRunner(
     private readonly SummaryLog _summaries = new(paths, time);
     private Dictionary<string, string>? _cursors;
     private readonly NotificationDismissals _dismissals = dismissals ?? new(paths);
+
+    /// <summary>The controllers this pass listed or read by id as live (not archived).</summary>
+    internal IReadOnlySet<string> LiveControllers { get; private set; } = new HashSet<string>();
+
+    /// <summary>The registered controllers this pass read by id as archived or gone (404).</summary>
+    internal IReadOnlySet<string> GoneControllers { get; private set; } = new HashSet<string>();
     private readonly SessionPullRequests _sessionPrs = sessionPrs ?? new(paths, time);
 
     [GeneratedRegex("^[a-z0-9-]{1,40}$", RegexOptions.CultureInvariant)]
@@ -135,15 +144,17 @@ public sealed partial class HubRunner(
         var failed = new HashSet<string>(StringComparer.Ordinal);
 
         // A controller tags itself fyrd-hub only once its opening prompt runs, and may never do so: fetch every
-        // registered one the listing missed by its id.
+        // registered one the listing missed by its id. One read as archived or gone is left for the cascade.
+        var goneControllers = new HashSet<string>(StringComparer.Ordinal);
         foreach (var cid in registry.List().Select(e => e.SessionId).Where(id => sessions.All(s => s.Id != id)).ToList())
         {
             try
             {
                 var c = await cloud.GetAsync(cid, ct);
                 if (c.SessionStatus != "archived") sessions.Add(c);
+                else goneControllers.Add(cid);
             }
-            catch (CloudSessionApiException e) when (e.Status == 404) { }
+            catch (CloudSessionApiException e) when (e.Status == 404) { goneControllers.Add(cid); }
             catch (Exception e) when (e is not (CloudSessionAuthException or ClaudeAuthMissingException)
                                       && (e is not OperationCanceledException || !ct.IsCancellationRequested))
             {
@@ -155,6 +166,14 @@ public sealed partial class HubRunner(
                 notifications.AddRange(previousNotifications[cid]);
             }
         }
+
+        // A session that tagged itself a controller is known from now on (for its children's cascade), without privileges.
+        foreach (var s in sessions)
+            if (!registry.Contains(s.Id) && s.Tags.Contains(ControllerRoleTag))
+                registry.Upsert(new ControllerEntry(s.Id, string.IsNullOrEmpty(s.Title) ? s.Id : s.Title, "", time.GetUtcNow(),
+                    Launched: false));
+        LiveControllers = sessions.Where(IsController).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        GoneControllers = goneControllers;
 
         // Nothing to show yet (first pass after a start): publish the bare list now, so the console does not wait for
         // every session's history to be read. Later passes keep showing the previous views until they finish.
@@ -419,7 +438,8 @@ public sealed partial class HubRunner(
     private void Capture(CloudSession s, IEnumerable<SessionEvent> events, Dictionary<string, string> cursors)
     {
         var role = Role(s);
-        var isController = IsController(s);
+        // Only a controller Fyrd launched writes shared memory directly; a session that only tagged itself one waits like a peasant.
+        var isController = IsPrivileged(s);
         var source = Title(s);
         foreach (var e in events)
         {
@@ -511,9 +531,14 @@ public sealed partial class HubRunner(
             urls.Add(cached.Url);
             if (cached.Source == SessionPullRequests.FromStack) stacked.Add(cached.Url);
         }
-        return new HubSessionView(s.Id, Title(s), Role(s) ?? "", s.SessionStatus ?? "unknown", repo, branch,
+        var role = Role(s) ?? "";
+        var controller = IsController(s);
+        return new HubSessionView(s.Id, Title(s), role, s.SessionStatus ?? "unknown", repo, branch,
             CreatedAt(s.Raw), lastActivity, s.Tags.ToList())
         {
+            ParentId = controller ? null : HubSessionView.ParentOf(s.Tags),
+            Standing = !controller && HubSessionView.IsStanding(role, s.Tags),
+            Summary = controller ? registry.Get(s.Id)?.Summary ?? "" : null,
             Repos = Repos(s.Raw),
             Branches = Branches(s.Raw),
             PullRequests = urls,
@@ -531,16 +556,19 @@ public sealed partial class HubRunner(
         return map;
     }
 
-    private bool IsController(CloudSession s) => registry.Contains(s.Id);
+    /// <summary>In the registry (launched, migrated or seen by tag before), or tagged <c>fyrd-role-controller</c>.</summary>
+    private bool IsController(CloudSession s) => registry.Contains(s.Id) || s.Tags.Contains(ControllerRoleTag);
+
+    /// <summary>A controller Fyrd launched: the only kind whose shared memory skips the owner's approval.</summary>
+    private bool IsPrivileged(CloudSession s) => registry.IsLaunched(s.Id);
 
     private string Title(CloudSession s) =>
         !string.IsNullOrEmpty(s.Title) ? s.Title : IsController(s) ? ControllerRole : s.Id;
 
-    /// <summary>The Controller is identified by its stored id only (it is created through the CLI and has no role tag); others by their role tag, which can never be <c>controller</c>.</summary>
+    /// <summary>Controllers by <see cref="IsController"/>; others by their role tag.</summary>
     private string? Role(CloudSession s) =>
         IsController(s) ? ControllerRole
-        : s.Tags.FirstOrDefault(t => t.StartsWith(RoleTagPrefix, StringComparison.Ordinal))?[RoleTagPrefix.Length..] is { } tagged
-          && tagged != ControllerRole ? tagged : null; // a role tag never makes another session the Controller
+        : s.Tags.FirstOrDefault(t => t.StartsWith(RoleTagPrefix, StringComparison.Ordinal))?[RoleTagPrefix.Length..];
 
     private static DateTimeOffset? CreatedAt(JsonElement raw) =>
         Str(raw, "created_at") is { } v && DateTimeOffset.TryParse(v, out var at) ? at : null;

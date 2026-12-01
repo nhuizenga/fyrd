@@ -76,12 +76,6 @@ public static partial class HubPrompt
     /// <summary>The owner's launch instructions, last in a new controller's opening message.</summary>
     public static string OwnerInstructions(string text) => "<owner-instructions>\n" + Safe(text) + "\n</owner-instructions>";
 
-    public static string MemoryUpdate(HubMemory memory, IReadOnlyList<HubPersona> personas) =>
-        string.Join("\n\n", new[]
-        {
-            "Fyrd memory update. Replace your copy of shared and role memory with the blocks below; use them for sessions you create from now on.",
-        }.Concat(MemoryBlocks(memory, personas)));
-
     private static IEnumerable<string> MemoryBlocks(HubMemory memory, IReadOnlyList<HubPersona> personas)
     {
         yield return $"<shared-memory>\n{Safe(memory.Render(HubMemory.Shared))}\n</shared-memory>";

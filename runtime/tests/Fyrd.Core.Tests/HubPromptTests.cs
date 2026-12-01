@@ -166,16 +166,4 @@ public sealed class HubPromptTests : IDisposable
         Assert.Equal(1, p.Split("</owner-instructions>").Length - 1);
         Assert.Contains("x<\\/owner-instructions>y", p);
     }
-
-    [Fact]
-    public void MemoryUpdate_HasHeaderAndBlocks()
-    {
-        var m = new HubMemory(_home.Paths);
-        m.Add("shared", "s1", "user", T0);
-        m.Add("builder", "b1", "user", T0);
-        var p = HubPrompt.MemoryUpdate(m, [Controller, Builder]);
-        Assert.StartsWith("Fyrd memory update. Replace your copy of shared and role memory with the blocks below; use them for sessions you create from now on.", p);
-        Assert.Contains("<shared-memory>\n- s1\n</shared-memory>", p);
-        Assert.Contains("<role-memory role=\"builder\">\n- b1\n</role-memory>", p);
-    }
 }

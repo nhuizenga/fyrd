@@ -32,6 +32,42 @@ public sealed record HubSessionView(
 
     /// <summary>True while the peasant has a background worker running: it can look idle to the cloud API yet still be working.</summary>
     public bool WorkersRunning => Tags.Contains(WorkersRunningTag);
+
+    /// <summary>A child's tag naming the controller that owns it: <c>fyrd-parent-&lt;controllerSessionId&gt;</c>.</summary>
+    public const string ParentTagPrefix = "fyrd-parent-";
+
+    /// <summary>The tag of a standing session (Tuner, Monitor): outside every swarm, never archived by a cascade.</summary>
+    public const string NoParentTag = "fyrd-parent-none";
+
+    /// <summary>
+    /// The controller that owns this session (its <c>fyrd-parent-</c> tag). Null for a controller, a standing session and
+    /// a session with no parent tag (an orphan, unless <see cref="Standing"/>).
+    /// </summary>
+    public string? ParentId { get; init; }
+
+    /// <summary>A Tuner or Monitor kept outside swarms (see <see cref="IsStanding"/>).</summary>
+    public bool Standing { get; init; }
+
+    /// <summary>A controller's launch summary (the first line of its instructions); null for other sessions.</summary>
+    public string? Summary { get; init; }
+
+    /// <summary>The first <c>fyrd-parent-&lt;x&gt;</c> tag whose <c>x</c> is a session id; <c>none</c> and malformed values are null.</summary>
+    public static string? ParentOf(IEnumerable<string> tags) =>
+        tags.Where(t => t.StartsWith(ParentTagPrefix, StringComparison.Ordinal))
+            .Select(t => t[ParentTagPrefix.Length..])
+            .FirstOrDefault(IsSessionId);
+
+    /// <summary>Tagged <c>fyrd-parent-none</c>, or a <c>tuner</c> or <c>monitor</c> from before swarms (no parent tag at all).</summary>
+    public static bool IsStanding(string role, IEnumerable<string> tags)
+    {
+        var list = tags as IReadOnlyCollection<string> ?? tags.ToList();
+        if (list.Contains(NoParentTag)) return true;
+        return role is "tuner" or "monitor" && !list.Any(t => t.StartsWith(ParentTagPrefix, StringComparison.Ordinal));
+    }
+
+    private static bool IsSessionId(string id) =>
+        id.Length > "session_".Length && id.StartsWith("session_", StringComparison.Ordinal)
+        && id.Skip("session_".Length).All(char.IsAsciiLetterOrDigit);
 }
 
 /// <summary>
