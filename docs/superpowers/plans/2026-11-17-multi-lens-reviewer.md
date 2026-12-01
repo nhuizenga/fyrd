@@ -2,13 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-> **Refreshed against `main` @ `150c610` (2026-12-01).** Main moved 27 commits since this plan was written (`0b2a277`, 2026-11-17).
-> - Personas are now plugin skills (`skills/<id>/SKILL.md`, `kind: persona`).
-> - Workers start as `general-purpose` agents, not forks.
-> - No session runs another persona as a subagent.
-> - Controllers form swarms and introduce peer sessions to each other: a Builder or Researcher asks its controller `Need a reviewer for …` and then works with that Reviewer directly.
->
-> That last change already does most of what this plan's host-to-Reviewer hand-off (old decisions 8, 9, 11–13) set out to build, in a different way. Those decisions are marked **Superseded by main — pending owner decision** below, and the steps that implemented them are suspended until the owner answers the questions in **Refresh: questions for the owner**. The Reviewer pipeline and lenses (decisions 1–7, 10, 15) still apply. They are updated here to the current files.
+> **Refreshed against `main` @ `150c610` (2026-12-01).** Main moved 27 commits since this plan was first written (`0b2a277`, 2026-11-17): personas are now plugin skills (`skills/<id>/SKILL.md`), workers start as `general-purpose` agents, and the Reviewer is a peer session the controller introduces to a Builder or Researcher, kept across rounds. The owner chose to adopt main's review model, map the Reviewer's checklist onto lenses and run the pipeline on re-reviews. So this PR changes only the Reviewer persona, one doc and the tests.
 
 **Goal:** Replace the single review worker inside Fyrd's Reviewer session with a review pipeline:
 - **triage** picks focus **lenses** for the change;
@@ -38,23 +32,23 @@ This covers both code review (branch or PR) and plan review. The Reviewer is alr
 
 ## Decisions (settled with the owner)
 
-| # | Decision | Choice | Status at `150c610` |
-|---|---|---|---|
-| 1 | Scope | Code review and plan review. Builder self-review uses the new flow too. | Applies. A Builder's review is now always its controller-introduced Reviewer session, so it gets the pipeline automatically. |
-| 2 | Optimise for | Balanced: coverage from lenses, precision from confidence filtering plus verification, a hard cap on cost. | Applies. |
-| 3 | Structure | One Reviewer persona as the coordinator, plus a lens library inside the persona (`# Lenses`). No new persona files; the persona id list is unchanged. | Applies. The persona is now `skills/reviewer/SKILL.md`. |
-| 4 | Verify | Finders score confidence 0–100. Drop anything under 80. **Every** remaining unique finding, Minor included, gets one adversarial verifier. | Applies. |
-| 5 | Scale | Triage-scaled. Always-on lenses: code = correctness + conventions; plan = coverage + feasibility. Conditional lenses come from triage. A trivial change gets 1 finder. Hard cap of 5 finders per review. This replaces "up to three workers split by area". | Applies. "Up to three workers split by area" is still in `skills/reviewer/SKILL.md` L58. |
-| 6 | Lenses v1 | Code (7): correctness, conventions, security, error-handling, tests, docs, simplicity. Plan (6): coverage, feasibility, testability, sequencing, risk, consistency. | Applies. The lens texts must absorb the Reviewer's new checklist and the Builder's extra-worker requests (see Q2). |
-| 7 | Models | Every stage inherits the Reviewer session's model. No per-stage overrides. | Applies. On main the persona's model is set only in Settings › Personas, from `persona-model`. |
-| 8 | Where the fan-out runs | Only in a standalone Reviewer session. ~~The host starts that session itself with `create_session`.~~ | First half: already true on main. **Second half superseded by main — pending owner decision (Q1):** hosts now ask their controller for a Reviewer (#85). |
-| 9 | Lifecycle | ~~A new Reviewer session per review; the host archives it after its report; `fyrd-workers-running` held while waiting.~~ Builders review a stack in parallel. | **Superseded by main — pending owner decision (Q1):** main keeps one Reviewer per work item across rounds ("you are the same reviewer"), and one Reviewer per stack (`skills/builder/SKILL.md` L21). |
-| 10 | Rounds | Builder: one review per PR then fixes; Researcher: at most 2 rounds. | Changed on main, and the plan follows main: Builder reviews, fixes, then up to two re-reviews by the same Reviewer, which marks the PR ready on approval (L22). Researcher re-reviews with the same Reviewer, at most 2 rounds. How the pipeline re-reviews: Q3. |
-| 11 | Same-author PR events | ~~Builder matches its Reviewer's review by link and id.~~ | **Superseded by main:** `skills/builder/SKILL.md` L77 already treats the Reviewer's review events as not new work and acts on its message. |
-| 12 | Failure | ~~Repeating 45-minute check-ins, one retry, then ask the owner.~~ | **Superseded by main — pending owner decision (Q1):** the Builder asks its controller again when its peer is gone (L71), and the Researcher asks `Publish unreviewed` or `Stop` (`skills/researcher/SKILL.md` L21). |
-| 13 | Cap & model | ~~Host-started sessions skip the cap check; `model` attribute on the reviewer `subagent-persona` block.~~ | **Superseded by main:** the controller starts every Reviewer through its own cap check, and `subagent-persona` blocks are gone. |
-| 14 | Controller | Still relays nothing. | Applies: main's controller is a "matchmaker, not a relay" (`skills/controller/SKILL.md` L22). No controller change is needed. |
-| 15 | Delivery | One PR and one version bump. Regenerate the persona seed history. Update the pinned tests and add new ones. | Applies. The history file is now `skills/persona-seed-history.json`. |
+| # | Decision | Choice |
+|---|---|---|
+| 1 | Scope | Code review and plan review. Builder self-review uses the new flow too: a Builder's review is always its controller-introduced Reviewer session, so it gets the pipeline automatically. |
+| 2 | Optimise for | Balanced: coverage from lenses, precision from confidence filtering plus verification, a hard cap on cost. |
+| 3 | Structure | One Reviewer persona (`skills/reviewer/SKILL.md`) as the coordinator, plus a lens library inside it (`# Lenses`). No new persona files; the persona id list is unchanged. |
+| 4 | Verify | Finders score confidence 0–100. Drop anything under 80. **Every** remaining unique finding, Minor included, gets one adversarial verifier. |
+| 5 | Scale | Triage-scaled. Always-on lenses: code = correctness + conventions; plan = coverage + feasibility. Conditional lenses come from triage. A trivial change gets 1 finder. Hard cap of 5 finders per review, plus any lens the Builder asks for. This replaces "up to three workers split by area" (`skills/reviewer/SKILL.md` L58). |
+| 6 | Lenses | Code (8): correctness, conventions, security, error-handling, tests, docs, simplicity, data-modeling. Plan (6): coverage, feasibility, testability, sequencing, risk, consistency. The Reviewing code checklist is mapped onto them (owner, 2026-12-01): Repo rules → `conventions`; Trust boundaries, Checks on the final value, Checks that fail closed, New endpoints, Authorization tests, Privileged identities, Egress and records → `security`; the test items → `tests`; True at the head → `docs`; Deploy-only checks and Never run → `correctness`. The Builder's request for a trust-boundary worker forces `security` on, and its request for the data modeling checks forces `data-modeling` on, both outside the cap. |
+| 7 | Models | Every stage inherits the Reviewer session's model (set in Settings › Personas). No per-stage overrides. |
+| 8 | Where the fan-out runs | In the Reviewer session, which is a peer session the controller introduces to the Builder or Researcher (main's swarm model, #85). The Reviewer coordinator starts the pipeline workers; no other session changes. (owner, 2026-12-01) |
+| 9 | Lifecycle | Main's: one Reviewer per work item (one per stack for a Builder, `skills/builder/SKILL.md` L21), kept across rounds ("you are the same reviewer"). Nothing in this plan starts or archives Reviewer sessions. (owner, 2026-12-01) |
+| 10 | Rounds | Main's: the Builder's Reviewer reviews, the Builder fixes, then up to two re-reviews by the same Reviewer, which marks the PR ready on approval (`skills/builder/SKILL.md` L22). The Researcher re-reviews with the same Reviewer, at most 2 rounds. |
+| 11 | Re-reviews | The pipeline runs on what changed since the commit last reviewed, plus one verifier per earlier **Blocking** or **Should fix** finding, briefed to confirm whether the new head fixes it. This fits main's re-review, approve and mark-ready bullets, which are unchanged. (owner, 2026-12-01) |
+| 12 | Reporting and failure | Main's existing steps: the Reviewer posts with `fyrd gh review` and reports through `Tell your Builder`, the plan bullet and the `Done:` / `Blocked:` lines. A Builder whose Reviewer is gone asks its controller again (`skills/builder/SKILL.md` L71); a Researcher asks `Publish unreviewed` or `Stop` (`skills/researcher/SKILL.md` L21). Same-author PR review events are already handled (`skills/builder/SKILL.md` L77). (owner, 2026-12-01) |
+| 13 | Session cap | The controller starts every Reviewer through its own cap check (main). The pipeline adds workers, not sessions. (owner, 2026-12-01) |
+| 14 | Controller | Still relays nothing: main's controller is a "matchmaker, not a relay" (`skills/controller/SKILL.md` L22). No controller change. |
+| 15 | Delivery | One PR and one version bump (0.2.66 → 0.2.67). Regenerate `skills/persona-seed-history.json`. Keep the pinned tests green and add one new test. |
 
 Out of scope:
 - the Validator, Investigator and other personas;
@@ -65,9 +59,9 @@ Out of scope:
 
 ```mermaid
 flowchart LR
-  H[Builder / Researcher\nvia its controller] -->|send_message\nPR or plan| C[Reviewer session\ncoordinator]
+  H[Builder / Researcher\nintroduced by its controller] -->|send_message\nPR or plan| C[Reviewer session\ncoordinator]
   C --> T[triage worker]
-  T -->|lens list ≤5| F1[finder: lens A]
+  T -->|lens list ≤5\n+ requested lenses| F1[finder: lens A]
   T --> F2[finder: lens B]
   T --> F3[finder: …]
   F1 & F2 & F3 -->|candidates\nconfidence ≥80| D[coordinator: dedup]
@@ -84,8 +78,6 @@ flowchart LR
 
 **Branch:** `fyrd/<builder title>` from `main`. **Depends on:** nothing.
 
-> Steps 1, 6 and 7 below are ready to build **if the owner picks the recommended options in Q1–Q3**. Under Q1's other option, the old host-started-session steps (Builder, Researcher, Controller and skill edits) would have to be redesigned against the swarm model first. They are not in this revision; see git history at `ec71fca` for their earlier text.
-
 ### Files to change
 
 | File | What |
@@ -94,9 +86,9 @@ flowchart LR
 | `skills/persona-seed-history.json` | Regenerate with `node scripts/seed-history.mjs` **after** the persona edit is committed (the script hashes every committed version), then commit it. |
 | `.claude-plugin/plugin.json` | Bump `0.2.66` to `0.2.67`, once. |
 | `runtime/tests/Fyrd.Core.Tests/PersonaSwarmTests.cs` | Add the new pipeline test (see Tests). |
-| `docs/session-skills.md` | L9 and L13 say the Builder asks for "a second Reviewer worker briefed to load `fyrd:review-data-modeling`". Change "a second Reviewer worker" to "the Reviewer's `data-modeling` lens" in both, so the doc matches step 1d. |
+| `docs/session-skills.md` | L9 and L13 say the Builder asks for "a second Reviewer worker briefed to load `fyrd:review-data-modeling`". Change "a second Reviewer worker" to "the Reviewer's `data-modeling` lens" in both, so the doc matches step 1b. |
 
-No change to `skills/builder/SKILL.md`, `skills/researcher/SKILL.md`, `skills/controller/SKILL.md`, `skills/peasant/SKILL.md` or `skills/review-data-modeling/SKILL.md` under the recommended options. Builder step 6 (L21) keeps asking for its extra workers in the same words (a test pins them, `SessionSkillSeedTests.cs` L122), and the Reviewer maps those requests onto lenses (step 1c).
+No change to `skills/builder/SKILL.md`, `skills/researcher/SKILL.md`, `skills/controller/SKILL.md`, `skills/peasant/SKILL.md` or `skills/review-data-modeling/SKILL.md`: main's flow already delivers the review to the Reviewer session and the findings back (Builder L21–22 and L69–77, Researcher L21, Controller Persona requests L95–103, `skills/peasant/SKILL.md` L50–72). Builder step 6 (L21) keeps asking for its extra workers in the same words (a test pins them, `SessionSkillSeedTests.cs` L122), and the Reviewer maps those requests onto lenses (steps 1b and 1c).
 
 Line numbers are from `main` @ `150c610`. Before editing, find each target by its quoted text, not by line number.
 
@@ -218,15 +210,7 @@ Each lens is the focus text for one finder. Triggers say when you pick a conditi
   - **Busy tag (L75).** Append ` During The pipeline, keep the tag until the pipeline's last worker returns (if no candidate survives the filter, that is the last finder), and when a stage's workers have all returned, start the next stage instead of ending your turn.`
   - **Reset (L78).** Append ` During The pipeline, after a restart re-run the stage whose workers were lost, keeping results that already returned.`
 
-### Steps 2–5 (Builder, Researcher, Controller, controller skills)
-
-Suspended (see the note under Work item). Under Q1's recommended option there is nothing to change in them, apart from the `docs/session-skills.md` wording in Files to change. Main's flow already delivers the review to the Reviewer session and the findings back:
-- Builder L21–22 and L69–77;
-- Researcher L21;
-- Controller Persona requests L95–103;
-- `skills/peasant/SKILL.md` L50–72.
-
-### Step 6: Tests (`runtime/tests/Fyrd.Core.Tests`)
+### Step 2: Tests (`runtime/tests/Fyrd.Core.Tests`)
 
 These existing tests must still pass unchanged. If one fails, fix the persona text, not the test:
 - `HubSeedTests.Reviewer_ReviewsCodeAndPlans` (L281), `Reviewer_PostsOneInlineReview_NeverApproves` (L317), and the relay-literal loops (L157, L209, L276).
@@ -245,7 +229,7 @@ Add one test (xUnit `[Fact]`, `StringComparison.Ordinal`, following `PersonaSwar
   - doesn't contain `up to three workers` or `Start a worker \`review:`;
   - has `# The pipeline` after `# Your job` and before `# Workers`.
 
-### Step 7: Regenerate, bump, run
+### Step 3: Regenerate, bump, run
 
 - [ ] Commit the persona and doc edits first. Then run `node scripts/seed-history.mjs`. It reads `git log` for each persona file, so it only sees committed versions. Commit `skills/persona-seed-history.json`. Re-run it and commit after every later commit that touches `skills/*/SKILL.md` persona files, including fix rounds.
 - [ ] Bump `.claude-plugin/plugin.json` `version` to `0.2.67`, once for the PR. On a version conflict, bump past both sides (CLAUDE.md).
@@ -259,7 +243,7 @@ Add one test (xUnit `[Fact]`, `StringComparison.Ordinal`, following `PersonaSwar
    - triage, pick, find, filter and dedupe, verify, and merge;
    - triage, find and verify run as `general-purpose` workers; pick, filter and merge are done by the coordinator;
    - the thresholds: confidence 80, at most 5 finders (plus those the Builder asks for), Minor capped at 5, at most 8 verifiers at a time.
-2. `# Lenses` has the 8 code lenses (the owner's 7 plus `data-modeling`, pending Q2) and the 6 plan lenses as written above. Each has its focus, what not to flag, and its trigger (or "always"). Together the lenses name every item of the Reviewer's Reviewing code checklist.
+2. `# Lenses` has the 8 code lenses and the 6 plan lenses as written above. Each has its focus, what not to flag, and its trigger (or "always"). Together the lenses name every item of the Reviewer's Reviewing code checklist.
 3. The Reviewer no longer says "up to three workers". The Builder's requests for a trust-boundary worker or the data modeling checks turn into the `security` and `data-modeling` lenses.
 4. A re-review runs the pipeline on the delta since the last reviewed commit, plus one verifier per earlier Blocking or Should fix finding.
 5. Posting, `Tell your Builder`, approve-and-mark-ready, the plan report to the Researcher and the `Done:` / `Blocked:` lines are unchanged.
@@ -299,28 +283,6 @@ After merge, refresh as CLAUDE.md says (marketplace update, `claude plugin updat
 - Trivial changes get only `correctness` (or `coverage`), so the `conventions` lens is skipped on them. The owner may want trivial code changes to run `correctness` + `conventions` instead.
 - Whether to add a Fyrd-specific lens later (persona-prose consistency, test pins and seed history). Not in v1.
 
-## Refresh: questions for the owner
-
-**Q1. Hand-off model.** Main now has the controller introduce one Reviewer session per work item. The Builder or Researcher works with it directly, re-reviews go to the same Reviewer, and the Reviewer marks the PR ready (#85, #53). This plan's decisions 8 (second half), 9, 11, 12 and 13 had the host start a new Reviewer session for each review instead.
-- **Adopt main's model (recommended).** Drop those decisions and their steps. The pipeline then runs inside the controller-introduced Reviewer, with no Builder, Researcher or Controller changes.
-- **Keep host-started sessions.** This reverses the swarm design. It breaks the "Same type only / ask your controller" rule in every persona and the tests that pin it (`PersonaSwarmTests` L140–149, L244–255), and it needs a new design pass.
-
-**Q2. Lenses vs the Reviewer's new checklist.** Main added a large Reviewing code checklist: Repo rules, then Trust boundaries through Never run. It also added the Builder's requests for a trust-boundary worker and a data-modeling worker (#68, #70, #84).
-- **Map them onto lenses (recommended).** This is what step 1 does:
-  - Repo rules → `conventions`;
-  - the boundary items → `security`;
-  - the test items → `tests`;
-  - True at the head → `docs`;
-  - Deploy-only and Never run → `correctness`;
-  - plus a new 8th code lens, `data-modeling`, that loads `fyrd:review-data-modeling`.
-
-  Builder requests force `security` or `data-modeling` on, outside the cap.
-- **Give every finder the whole checklist.** Keep the 7 lenses as first written, and have each finder apply the full checklist besides its lens. This is simpler, but finders overlap more and cost more.
-
-**Q3. Re-reviews.** Main re-reviews with the same Reviewer, which reviews only what changed since its last reviewed commit, with earlier findings to confirm.
-- **Pipeline on the delta (recommended).** Run triage, finders and verifiers on the delta, plus one verifier per earlier Blocking or Should fix finding.
-- **Single worker for re-reviews.** Re-reviews keep the single-worker flow, and only first reviews run the pipeline. This is cheaper, but a fix gets less scrutiny than the original change.
-
 ## Review history
 
 - **Round 1** (Reviewer subagent): 3 Blocking, 6 Should fix, 8 Minor. Changes:
@@ -348,10 +310,13 @@ After merge, refresh as CLAUDE.md says (marketplace update, `claude plugin updat
 
   Changes in the plan:
   - Every path, line reference and pinned string was updated to the skill files.
-  - Decisions 8 (second half), 9, 11, 12 and 13 are marked superseded pending Q1, and Steps 2–5 (Builder, Researcher, Controller and skill edits) are suspended. Under Q1's recommended answer they would be dropped.
+  - Owner chose Q1(a), Q2(a), Q3(a) (hand-off model, lens mapping, re-reviews): adopt main's controller-introduced, persistent Reviewer; map the Reviewer checklist onto lenses with a new `data-modeling` lens; run the pipeline on re-reviews.
+  - Decisions 8, 9, 11, 12 and 13 were rewritten to describe main's model (peer Reviewer, main's reporting and failure steps, the controller's cap check); decision 6 records the checklist-to-lens mapping; decision 11 is now the re-review rule.
+  - The old Steps 2–5 (Builder, Researcher, Controller and controller-skill edits) were deleted; the work item is now the Reviewer persona, `docs/session-skills.md`, the tests and the bump. Former Steps 6 and 7 are now Steps 2 and 3.
   - The `Report to:` mechanism, the `model` attribute and the check-ins were removed. The pipeline reports through main's existing `Tell your Builder`, plan and `Done:` bullets.
-  - Lenses were mapped onto the new Reviewer checklist, and a `data-modeling` lens was added (pending Q2).
-  - A re-review rule was added (pending Q3).
+  - Lenses were mapped onto the new Reviewer checklist, and a `data-modeling` lens was added.
+  - A re-review rule was added.
+  - The questions section, the "pending" markers and the dependency note under Work item were removed.
   - Tests now name the current test files, and there is one new test in `PersonaSwarmTests`.
   - The version bump is now 0.2.66 → 0.2.67.
   - `docs/session-skills.md` was added to the files to change.
