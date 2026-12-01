@@ -4,8 +4,10 @@ node_modules/
 .claude/settings.local.json
 .superpowers/
 bin/
-# The plugin's own bin/ (the fyrd command); build output stays ignored.
+# The plugin's own bin/ holds only the fyrd command; anything else in it, and every other bin/, stays ignored.
 !/bin/
+/bin/*
+!/bin/fyrd
 obj/
 # dotnet test (--blame-hang-timeout writes hang dumps here)
 TestResults/
