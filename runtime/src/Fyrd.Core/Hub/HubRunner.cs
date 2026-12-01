@@ -18,7 +18,8 @@ public sealed partial class HubRunner(
     ICloudSessions cloud, HubMemory memory, HubPersonas personas, ControllerRegistry registry, ControllerManager launcher,
     HubState state, FyrdPaths paths, TimeProvider time, CostLedger ledger, CostGuard guard, PendingMemory pending,
     IOwnerMessages owner, OwnedPullRequests? ownedPrs = null, NotificationDismissals? dismissals = null,
-    SessionPullRequests? sessionPrs = null, TimeSpan? prWait = null, TimeSpan? idleReadInterval = null)
+    SessionPullRequests? sessionPrs = null, TimeSpan? prWait = null, TimeSpan? idleReadInterval = null,
+    SwarmCascade? cascade = null)
 {
     /// <summary>
     /// How often an idle session that has not changed is read. Most hub sessions sit idle; reading each of them every pass
@@ -111,6 +112,7 @@ public sealed partial class HubRunner(
     /// <summary>The registered controllers this pass read by id as archived or gone (404).</summary>
     internal IReadOnlySet<string> GoneControllers { get; private set; } = new HashSet<string>();
     private readonly SessionPullRequests _sessionPrs = sessionPrs ?? new(paths, time);
+    private readonly SwarmCascade _cascade = cascade ?? new(cloud, registry);
 
     [GeneratedRegex("^[a-z0-9-]{1,40}$", RegexOptions.CultureInvariant)]
     private static partial Regex ScopeRegex();
@@ -260,14 +262,28 @@ public sealed partial class HubRunner(
         // A session this pass could not read is alive as far as anyone knows: only the cloud's own answer reaps one.
         var reapLive = liveIds.Concat(failed).ToHashSet(StringComparer.Ordinal);
         launcher.Prune(liveIds);
-        foreach (var post in new Func<Task>[] { () => _sessionPrs.ReapAsync(cloud, reapLive, ct) })
+        foreach (var (name, post) in new (string, Func<Task>)[]
+                 {
+                     ("cascade", () => CascadeAsync(sessions, ct)),
+                     ("reap", () => _sessionPrs.ReapAsync(cloud, reapLive, ct)),
+                 })
         {
             try { await post(); }
             catch (Exception e) when (e is not (CloudSessionAuthException or ClaudeAuthMissingException)
                                       && (e is not OperationCanceledException || !ct.IsCancellationRequested))
             {
-                lastError ??= $"reap: {e.Message}";
+                lastError ??= $"{name}: {e.Message}";
             }
+        }
+
+        async Task CascadeAsync(IReadOnlyList<CloudSession> listed, CancellationToken token)
+        {
+            var result = await _cascade.RunAsync(
+                listed.Select(x => (x.Id, Role(x) ?? "", (IReadOnlyList<string>)x.Tags)).ToList(),
+                LiveControllers, GoneControllers, token);
+            lastError ??= result.Error;
+            // The archived children drop out of the list on the next pass: run it now.
+            if (result.Archived.Count > 0) state.RequestPoll();
         }
 
         if (costPass is not null)

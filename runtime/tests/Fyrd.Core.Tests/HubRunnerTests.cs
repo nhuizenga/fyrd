@@ -514,6 +514,30 @@ public sealed class HubRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task Poll_ControllerArchivedOnClaudeAi_ArchivesChildrenAndDropsIt()
+    {
+        await CreateController("session_ctl", "controller-2612011430");
+        CloudSession Child(string id, string parent) =>
+            Hub(id, id, role: "builder") with { Tags = ["fyrd-hub", "fyrd-role-builder", "fyrd-parent-" + parent] };
+        _registry.Upsert(new ControllerEntry("session_other", "controller-2", "", _time.GetUtcNow()));
+        _cloud.SetSession(new CloudSession("session_other", "controller-2", "idle", "connected", null, [], FakeCloudSessions.Empty));
+        _cloud.SetByTag("fyrd-hub", Child("session_b1", "session_ctl"), Child("session_b2", "session_ctl"),
+            Child("session_x", "session_other"), Hub("session_t", "tuner", role: "tuner"));
+        var runner = Make();
+        await runner.PollOnceAsync(default);
+        Assert.Empty(_cloud.Archived);
+
+        _cloud.SetSession(new CloudSession("session_ctl", "controller-2612011430", "archived", "connected", null, [], FakeCloudSessions.Empty));
+        await runner.PollOnceAsync(default);
+
+        Assert.Equal(["session_b1", "session_b2"], _cloud.Archived);
+        Assert.False(_registry.Contains("session_ctl"));
+        Assert.True(_registry.Contains("session_other"));
+        Assert.Null(_state.LastError);
+        Assert.True(_state.PollRequested.IsCompleted);
+    }
+
+    [Fact]
     public async Task Poll_InterruptedQuestion_NotShown()
     {
         _cloud.SetByTag("fyrd-hub", Hub("q1", "builder-ab12", "idle", role: "builder"));
