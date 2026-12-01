@@ -93,6 +93,8 @@ export interface MockOptions {
   pending?: { id: string; text: string; source: string; sessionId: string; at: string }[];
   /** Refuse `POST /api/hub/controllers` with this 409 detail (the session cap). */
   launchRefused?: string;
+  /** A launched controller's session is listed at once (the launch's next poll found it). */
+  launchListsSession?: boolean;
   /** Controller launches the state lists from the start. */
   launches?: ControllerLaunch[];
   /** Session rows to serve instead of the defaults. */
@@ -105,6 +107,7 @@ export interface MockOptions {
 export async function mockApi(page: Page, opts: MockOptions = {}) {
   const sent: { url: string; body: unknown }[] = [];
   let uploads = 0;
+  let sessionOrder: { sessions: string[]; groups: string[] } = { sessions: [], groups: [] };
   const state: HubState = {
     sessions: [...(opts.sessions ?? SESSIONS), ...(opts.stack ? [STACK_SESSION] : [])].map((x) => (opts.prs && x.id === "session_b1" ? { ...x, pullRequests: opts.prs.map((p) => p.url) } : x)), questions: opts.questions ?? [], signedOut: false, lastError: null,
     lastPollAt: new Date().toISOString(),
@@ -160,12 +163,26 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
         pendingId: `launch_${(state.launches?.length ?? 0) + 1}`, name: "controller-2612011500",
         summary: body.instructions.split("\n")[0], model: body.model, startedAt: new Date().toISOString(), sessionId: null, error: null,
       };
-      state.launches = [...(state.launches ?? []), launch];
+      if (opts.launchListsSession) {
+        state.sessions = [...state.sessions, session({
+          id: "session_launched", title: launch.name, role: "controller", status: "running", parentId: null, summary: launch.summary,
+          tags: ["fyrd-hub", "fyrd-role-controller"], lastActivity: new Date().toISOString(),
+        })];
+      } else {
+        state.launches = [...(state.launches ?? []), launch];
+      }
       return route.fulfill({ status: 202, json: { pendingId: launch.pendingId, name: launch.name } });
     }
     const dismiss = /^\/api\/hub\/controllers\/launches\/([^/]+)\/dismiss$/.exec(path);
     if (dismiss) {
       state.launches = (state.launches ?? []).filter((l) => l.pendingId !== dismiss[1]);
+      return route.fulfill({ status: 204 });
+    }
+    // A rename shows on the next state read, as the server's next poll would show it.
+    const rename = /^\/api\/hub\/sessions\/([^/]+)\/rename$/.exec(path);
+    if (rename && req.method() === "POST") {
+      const title = (req.postDataJSON() as { title: string }).title.trim();
+      state.sessions = state.sessions.map((s) => (s.id === rename[1] ? { ...s, title } : s));
       return route.fulfill({ status: 204 });
     }
     if (path === "/api/hub/state") return route.fulfill({ json: state });
@@ -188,12 +205,16 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     if (/^\/api\/hub\/memory\/pending\/[^/]+\/approve$/.test(path)) return route.fulfill({ json: { id: "approved", text: "approved", source: "agent", at: new Date().toISOString() } });
     if (path === "/api/hub/memory/pending") return route.fulfill({ json: opts.pending ?? [] });
     if (path === "/api/hub/memory") return route.fulfill({ json: { scopes: [{ scope: "shared", label: "Shared", entries: opts.memory ?? [] }] } });
-    if (path === "/api/session-order") return route.fulfill({ json: { sessions: [], groups: [] } });
+    // Kept for the page's life, so a saved order survives a reload.
+    if (path === "/api/session-order") {
+      if (req.method() === "PUT") sessionOrder = req.postDataJSON() as typeof sessionOrder;
+      return route.fulfill({ json: sessionOrder });
+    }
     if (path === "/api/config") {
       return route.fulfill({ json: { sessionCap: 20, environmentId: null, sessionDailyLimitUsd: 50, fyrdDailyLimitUsd: 500, timeZone: "UTC" } });
     }
     if (req.method() !== "GET") return route.fulfill({ status: 204 });
     return route.fulfill({ status: 404, json: { detail: "not mocked" } });
   });
-  return { sent };
+  return { sent, savedOrder: () => sessionOrder };
 }

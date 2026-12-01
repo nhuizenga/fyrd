@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Alert, Button, Chip, ProgressBar, SearchField, Text, TextField } from "@servicetitan/anvil2";
+import { Alert, Button, Chip, Icon, ProgressBar, SearchField, SelectFieldSync, Text, TextField } from "@servicetitan/anvil2";
+import AddIcon from "@servicetitan/anvil2/assets/icons/material/round/add.svg?react";
 import TrashIcon from "@servicetitan/anvil2/assets/icons/material/round/delete_outline.svg?react";
 import EditIcon from "@servicetitan/anvil2/assets/icons/material/round/edit.svg?react";
 import DownloadIcon from "@servicetitan/anvil2/assets/icons/material/round/download.svg?react";
 import RobotIcon from "@servicetitan/anvil2/assets/icons/material/round/smart_toy.svg?react";
+import UpIcon from "@servicetitan/anvil2/assets/icons/material/round/keyboard_arrow_up.svg?react";
+import DownIcon from "@servicetitan/anvil2/assets/icons/material/round/keyboard_arrow_down.svg?react";
 import * as api from "../api";
-import NewControllerForm, { type Launched } from "../components/NewControllerForm";
 import ColumnDivider from "../components/ColumnDivider";
 import AddRepo from "../components/AddRepo";
 import ScrollIntoView from "../components/ScrollIntoView";
@@ -23,6 +25,7 @@ import { lastSession, navigate, rememberSession, replaceRoute } from "../route";
 import { fullTime, relativeTime } from "../time";
 import { useTranscript } from "../useTranscript";
 import { buildSwarms, isController } from "../swarms";
+import { EMPTY_ORDER, canDrop, dropOn, moveBy, positionOf, type SessionOrder } from "../sessionOrder";
 import { MODEL_OPTIONS } from "../models";
 import type { ScreenProps } from "./ScreenProps";
 
@@ -39,6 +42,20 @@ const SIDE_DEFAULT = 280;
 /** Collapsed controller ids, plus "standing" and "unassigned" for those groups. */
 const COLLAPSED_KEY = "fyrd.swarms.collapsed";
 const PAUSED_TEXT = "Sending is paused until midnight except for controllers";
+/**
+ * The route id (`#/sessions/new`) of the New controller view: a session not started yet. Real session ids start with
+ * `session_`, so it can't name one.
+ */
+const NEW_CONTROLLER_ID = "new";
+/** The New controller message box's draft key. */
+const NEW_CONTROLLER_DRAFT = "new-controller";
+
+interface Launched {
+  pendingId: string;
+  name: string;
+  model: string;
+  summary: string;
+}
 
 const readCollapsed = (): string[] => {
   try {
@@ -84,6 +101,7 @@ const FOLLOW_SLACK = 48;
 export default function SessionsScreen({ state, onChanged, routeId }: ScreenProps) {
   const [search, setSearch] = useState("");
   const selectedId = routeId ?? null;
+  const isNew = selectedId === NEW_CONTROLLER_ID;
   const [composerHeight, setComposerHeight] = useState(() => {
     const n = Number(readStored(COMPOSER_KEY));
     return n >= COMPOSER_MIN && n <= COMPOSER_MAX ? n : COMPOSER_DEFAULT;
@@ -126,8 +144,20 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
     writeStored(COLLAPSED_KEY, JSON.stringify(next));
     return next;
   });
-  // The new-controller form defaults to the controller persona's model.
+  // The New controller view's model defaults to the controller persona's model.
   const [controllerModel, setControllerModel] = useState(MODEL_OPTIONS[0].id);
+  // Null until the owner picks one, so the persona's model can still arrive after the first render.
+  const [pickedModel, setPickedModel] = useState<string | null>(null);
+  const newModel = pickedModel ?? controllerModel;
+  const modelOptions = newModel && !MODEL_OPTIONS.some((o) => o.id === newModel) ? [...MODEL_OPTIONS, { id: newModel, label: newModel }] : MODEL_OPTIONS;
+  const [launching, setLaunching] = useState(false);
+  const [launchError, setLaunchError] = useState<string | null>(null);
+  // The latest launch sent from the New controller view: its session opens there once a poll lists it. Known by its
+  // pending id, then by its session id once the server has one; a session's title can't name it, since any session
+  // (another controller too) can be renamed to the launch's name.
+  const [awaiting, setAwaiting] = useState<{ pendingId: string; name: string; sessionId?: string } | null>(null);
+  // The session ids listed when each launch was sent, by pending id: a launch's session is not among them.
+  const listedAtLaunch = useRef(new Map<string, Set<string>>());
   useEffect(() => {
     void (async () => {
       try {
@@ -138,7 +168,7 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
   }, []);
   // Launches sent from this page, shown as starting… until the server's state lists them.
   const [sentLaunches, setSentLaunches] = useState<ControllerLaunch[]>([]);
-  const transcript = useTranscript(selectedId);
+  const transcript = useTranscript(isNew ? null : selectedId);
   // Optimistic messages show until the transcript has their echo: a newer user item (seq above the newest one loaded
   // at send time) with the same whitespace-normalised text, or, once the server has accepted the message, any such
   // item at all (the server may wrap or rewrite the text). Each item answers one message only. When nothing was
@@ -169,18 +199,136 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
     || (state?.notifications ?? []).some((x) => x.sessionId === id)
     || all.some((s) => s.id === id && s.status === "requires_action");
   const serverLaunches = state?.launches ?? [];
+  /** A controller listed now but not when launch `pendingId` was sent, titled `name`: that launch's session. */
+  const newControllerNamed = (pendingId: string, name: string) =>
+    all.find((s) => isController(s) && s.title === name && !(listedAtLaunch.current.get(pendingId)?.has(s.id) ?? true));
   // A launch sent from here shows at once; the server's copy takes over once a poll has it (or the session is listed).
   useEffect(() => {
     setSentLaunches((l) => l.filter((x) =>
-      !(state?.launches ?? []).some((s) => s.pendingId === x.pendingId) && !(state?.sessions ?? []).some((s) => s.title === x.name)));
+      !(state?.launches ?? []).some((s) => s.pendingId === x.pendingId) && !newControllerNamed(x.pendingId, x.name)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state?.launches, state?.sessions]);
-  const tree = buildSwarms(all, [...serverLaunches, ...sentLaunches.filter((x) => !serverLaunches.some((s) => s.pendingId === x.pendingId))], needsInput, search);
+  // The owner's manual order (`/api/session-order`); sessions it doesn't hold sort by default, on top of their group.
+  const [order, setOrder] = useState<SessionOrder>(EMPTY_ORDER);
+  // Set once the owner reorders: a saved order that loads after that must not undo the move.
+  const reordered = useRef(false);
+  // Whether the saved order has been read. Saves wait while it loads, so they never write over the stored groups with
+  // none; if it can't be read, saves leave the groups out and the server keeps the stored ones.
+  const orderLoad = useRef<"loading" | "ok" | "failed">("loading");
+  const savedGroups = useRef<string[]>([]);
+  // One save at a time, so an earlier order can't land last; a move made meanwhile waits, and only the newest goes.
+  const saving = useRef(false);
+  const pendingSave = useRef<string[] | null>(null);
+  const flushOrder = () => {
+    if (saving.current || orderLoad.current === "loading" || !pendingSave.current) return;
+    const sessions = pendingSave.current;
+    pendingSave.current = null;
+    saving.current = true;
+    void (async () => {
+      try {
+        await api.saveSessionOrder(orderLoad.current === "ok" ? { sessions, groups: savedGroups.current } : { sessions });
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        saving.current = false;
+        flushOrder();
+      }
+    })();
+  };
+  useEffect(() => {
+    void (async () => {
+      try {
+        const o = await api.getSessionOrder();
+        savedGroups.current = o?.groups ?? [];
+        orderLoad.current = "ok";
+        if (o && !reordered.current) setOrder({ sessions: o.sessions ?? [], groups: o.groups ?? [] });
+      } catch {
+        orderLoad.current = "failed"; // the default order is fine
+      }
+      flushOrder();
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const tree = buildSwarms(all, [...serverLaunches, ...sentLaunches.filter((x) => !serverLaunches.some((s) => s.pendingId === x.pendingId))], needsInput, search, order.sessions);
   const q = search.trim();
+  // Reordering works on what is shown, so it is off while a search hides sessions.
+  const canReorder = q === "";
+  const [dragging, setDraggingState] = useState<string | null>(null);
+  // Also kept in a ref: the first dragover can arrive before the render that follows dragstart.
+  const draggingRef = useRef<string | null>(null);
+  const setDragging = (id: string | null) => {
+    draggingRef.current = id;
+    setDraggingState(id);
+  };
+  // The row a drag is over, and whether it would take the drop.
+  const [dropOver, setDropOver] = useState<{ id: string; ok: boolean } | null>(null);
+  /** Saves `next` (a whole order from `orderOf`, so the ids of sessions that are gone drop out); null changes nothing. */
+  const applyOrder = (next: string[] | null) => {
+    if (!next) return;
+    reordered.current = true;
+    setOrder((o) => ({ ...o, sessions: next }));
+    pendingSave.current = next;
+    flushOrder();
+  };
+  // A session that goes mid-drag (archived, or gone from a poll) ends the drag.
+  useEffect(() => {
+    if (dragging && !all.some((s) => s.id === dragging)) {
+      setDragging(null);
+      setDropOver(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dragging, state?.sessions]);
   const childCount = (controllerId: string) => all.filter((s) => s.parentId === controllerId && !isController(s)).length;
   const onLaunched = (l: Launched) => {
     setSentLaunches((x) => [...x, { ...l, startedAt: new Date().toISOString(), sessionId: null, error: null, done: false }]);
     void onChanged();
   };
+  // The New controller view's send: the message becomes the controller's instructions. A refusal (the session cap's
+  // "N/cap sessions live", a bad model) shows in the thread pane, and the box gets the text back.
+  const launchSend = async (text: string): Promise<boolean> => {
+    if (!newModel) return false;
+    setLaunching(true);
+    setLaunchError(null);
+    try {
+      const listed = new Set(all.map((s) => s.id));
+      const r = await api.launchController(newModel, text);
+      listedAtLaunch.current.set(r.pendingId, listed);
+      setAwaiting({ pendingId: r.pendingId, name: r.name });
+      onLaunched({ pendingId: r.pendingId, name: r.name, model: newModel, summary: text.split("\n")[0].trim() });
+      return true;
+    } catch (e) {
+      setLaunchError(e instanceof Error ? e.message : String(e));
+      return false;
+    } finally {
+      setLaunching(false);
+    }
+  };
+  // Once a poll lists the launched session, open it, if the owner is still on the New controller view.
+  // The server's launch carries the session id once the CLI made it; it's kept, as the launch goes when the poll lists the session.
+  const awaitingSessionId = awaiting?.sessionId ?? (awaiting ? serverLaunches.find((l) => l.pendingId === awaiting.pendingId)?.sessionId : null) ?? null;
+  useEffect(() => {
+    if (awaitingSessionId) setAwaiting((a) => (a && !a.sessionId ? { ...a, sessionId: awaitingSessionId } : a));
+  }, [awaitingSessionId]);
+  const launchedId = !awaiting ? undefined
+    : awaitingSessionId ? all.find((s) => s.id === awaitingSessionId)?.id
+    // Never seen with a session id (the poll listed it first): the new controller with the launch's name.
+    : newControllerNamed(awaiting.pendingId, awaiting.name)?.id;
+  useEffect(() => {
+    if (!launchedId) return;
+    setAwaiting(null);
+    if (isNew) navigate("sessions", launchedId);
+  }, [launchedId, isNew]);
+  const awaitingLaunch = awaiting ? [...serverLaunches, ...sentLaunches].find((l) => l.pendingId === awaiting.pendingId) : undefined;
+  // The awaited launch is gone with no session to open (dismissed after failing, or dropped): stop waiting on it.
+  const awaitingGone = !!awaiting && !launchedId && !awaitingLaunch;
+  useEffect(() => {
+    if (awaitingGone) setAwaiting(null);
+  }, [awaitingGone]);
+  // A launch's listed-at-send ids are needed only while it shows as sent from here or is the one awaited.
+  useEffect(() => {
+    for (const id of [...listedAtLaunch.current.keys()])
+      if (id !== awaiting?.pendingId && !sentLaunches.some((l) => l.pendingId === id)) listedAtLaunch.current.delete(id);
+  }, [sentLaunches, awaiting]);
   const dismissLaunch = (pendingId: string) =>
     run(async () => {
       try {
@@ -265,7 +413,8 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
   // `#/sessions` with no id reopens the session viewed last, once the list shows it still exists.
   useEffect(() => {
     if (selectedId) {
-      rememberSession(selectedId);
+      // The New controller view is not a session: Back to `#/sessions` reopens the last real one.
+      if (selectedId !== NEW_CONTROLLER_ID) rememberSession(selectedId);
       return;
     }
     const last = lastSession();
@@ -514,11 +663,64 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
     <span className="needs-input" role="img" aria-label="Needs your input" title="Waiting on you">❓</span>
   );
 
+  /**
+   * Move up / Move down: the keyboard way to reorder a row within its group (a controller among the controllers, a
+   * child within its own swarm, Standing or Unassigned within itself). None while a search is active.
+   */
+  const moveButtons = (s: HubSessionView) => {
+    const at = canReorder ? positionOf(tree, s.id) : null;
+    if (!at || at.count < 2) return null;
+    return (
+      <>
+        <Button appearance="ghost" size="small" icon={UpIcon} aria-label={`Move ${s.title} up`} title="Move up" disabled={at.index === 0} onClick={() => applyOrder(moveBy(tree, s.id, -1))} />
+        <Button appearance="ghost" size="small" icon={DownIcon} aria-label={`Move ${s.title} down`} title="Move down" disabled={at.index === at.count - 1} onClick={() => applyOrder(moveBy(tree, s.id, 1))} />
+      </>
+    );
+  };
+
+  /** Drag and drop within the row's group; a drop anywhere else is refused (no-drop cursor, `drop-refused`). */
+  const dragProps = (s: HubSessionView) => {
+    const movable = canReorder && positionOf(tree, s.id) !== null;
+    const end = () => { setDragging(null); setDropOver(null); };
+    return {
+      draggable: movable,
+      onDragStart: movable ? (e: React.DragEvent) => {
+        e.stopPropagation();
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", s.id);
+        setDragging(s.id);
+      } : undefined,
+      onDragEnd: end,
+      onDragOver: (e: React.DragEvent) => {
+        const from = draggingRef.current;
+        if (!from || from === s.id) return;
+        const ok = canDrop(tree, from, s.id);
+        if (ok) e.preventDefault();
+        e.dataTransfer.dropEffect = ok ? "move" : "none";
+        if (dropOver?.id !== s.id || dropOver.ok !== ok) setDropOver({ id: s.id, ok });
+      },
+      onDragLeave: (e: React.DragEvent) => {
+        // Moving onto the row's own children (its buttons) fires a leave too: still over the row.
+        if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+        setDropOver((o) => (o?.id === s.id ? null : o));
+      },
+      onDrop: (e: React.DragEvent) => {
+        e.preventDefault();
+        if (draggingRef.current) applyOrder(dropOn(tree, draggingRef.current, s.id));
+        end();
+      },
+    };
+  };
+
   /** A list row. A controller's row gets a chevron, its summary as a subtitle and, collapsed, its child count. */
   const row = (s: HubSessionView, actions?: ReactNode, opts: {
     chevron?: { open: boolean; onToggle: () => void; count: number }; subtitle?: string | null; marker?: boolean;
   } = {}) => (
-    <li key={s.id} className={`session-item${opts.chevron ? " session-item-controller" : ""}`} data-session-id={s.id}>
+    <li
+      key={s.id} data-session-id={s.id} {...dragProps(s)}
+      className={`session-item${opts.chevron ? " session-item-controller" : ""}${dragging === s.id ? " dragging" : ""}${
+        dropOver?.id === s.id ? (dropOver.ok ? " drop-target" : " drop-refused") : ""}`}
+    >
       {opts.chevron && (
         <button
           type="button" className="swarm-toggle" aria-expanded={opts.chevron.open}
@@ -558,14 +760,49 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
     </li>
   );
 
-  /** A child, standing or unassigned session's row: export, rename, archive. */
+  const renameButton = (s: HubSessionView) => (
+    <Button appearance="ghost" size="small" icon={EditIcon} aria-label={`Rename ${s.title}`} title="Rename session" onClick={() => setRenaming({ session: s, title: s.title })} />
+  );
+
+  /** A child, standing or unassigned session's row: move, export, rename, archive. */
   const sessionRow = (s: HubSessionView) => row(s, (
     <>
+      {moveButtons(s)}
       {exportButton(s)}
-      <Button appearance="ghost" size="small" icon={EditIcon} aria-label={`Rename ${s.title}`} title="Rename session" onClick={() => setRenaming({ session: s, title: s.title })} />
+      {renameButton(s)}
       <Button appearance="ghost" size="small" icon={TrashIcon} aria-label={`Archive ${s.title}`} title="Archive session" onClick={() => setConfirmArchive(s)} />
     </>
   ), { marker: needsInput(s.id) });
+
+  /** Drag (or arrow keys) to resize the message box; its height is shared by every session and New controller. */
+  const composerDivider = (
+    <div
+      className="composer-divider"
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label="Resize message box"
+      aria-valuemin={COMPOSER_MIN}
+      aria-valuemax={COMPOSER_MAX}
+      aria-valuenow={composerHeight}
+      tabIndex={0}
+      onKeyDown={(e) => {
+        if (e.key === "ArrowUp") { e.preventDefault(); resizeComposer(composerHeight + 24); }
+        if (e.key === "ArrowDown") { e.preventDefault(); resizeComposer(composerHeight - 24); }
+      }}
+      onPointerDown={(e) => {
+        e.preventDefault();
+        const startY = e.clientY;
+        const startH = composerHeight;
+        const move = (ev: PointerEvent) => resizeComposer(startH + (startY - ev.clientY));
+        const up = () => {
+          window.removeEventListener("pointermove", move);
+          window.removeEventListener("pointerup", up);
+        };
+        window.addEventListener("pointermove", move);
+        window.addEventListener("pointerup", up);
+      }}
+    />
+  );
 
   return (
     <div className="sessions">
@@ -579,10 +816,20 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
       </div>
       <div className="sessions-grid" style={{ "--list-w": `${listWidth}px`, "--attrs-w": `${attrsWidth}px` } as React.CSSProperties}>
         <aside className="pane pane-list" aria-label="Session list">
-          <NewControllerForm defaultModel={controllerModel} onLaunched={onLaunched} />
+          <ul className="session-list new-controller-list">
+            <li className="session-item">
+              <button type="button" className="row-btn session-row new-controller-row" aria-current={isNew} onClick={() => navigate("sessions", NEW_CONTROLLER_ID)}>
+                <span className="status-icon" aria-hidden="true"><Icon svg={AddIcon} size="small" color="var(--a2-foreground-color-primary)" /></span>
+                <span className="session-row-text">
+                  <span className="session-row-head"><span className="session-row-title">New controller</span></span>
+                  <span className="session-row-summary">Start a new swarm</span>
+                </span>
+              </button>
+            </li>
+          </ul>
           <SearchField aria-label="Search sessions" placeholder="Search sessions" value={search} onChange={(e) => setSearch(e.target.value)} onClear={() => setSearch("")} />
           {tree.starting.length + tree.swarms.length + tree.standing.length + tree.unassigned.length === 0 && (
-            <Text subdued size="small">{q ? "No sessions match that search." : "No sessions yet. Send a new controller above."}</Text>
+            <Text subdued size="small">{q ? "No sessions match that search." : "No sessions yet. Start one with New controller above."}</Text>
           )}
           {confirmArchive && (() => {
             const n = isController(confirmArchive) ? childCount(confirmArchive.id) : 0;
@@ -650,7 +897,9 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
                   <ul className="session-list">
                     {row(c, (
                       <>
+                        {moveButtons(c)}
                         {exportButton(c)}
+                        {renameButton(c)}
                         <Button appearance="ghost" size="small" icon={TrashIcon} aria-label={`Archive ${c.title}`} title="Archive controller and its sessions" onClick={() => setConfirmArchive(c)} />
                       </>
                     ), {
@@ -687,8 +936,48 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
         </aside>
         <ColumnDivider label="Resize session list" width={listWidth} min={SIDE_MIN} max={SIDE_MAX} direction={1} onChange={resizeList} />
         <section className="pane pane-thread" aria-label="Conversation">
-          {!selected ? (
-            <Text subdued>Select a session to see its details.</Text>
+          {isNew ? (
+            <>
+              <div className="thread-head">
+                <div>
+                  <Text variant="headline" el="h3" size="medium">New controller</Text>
+                  <span className="thread-status"><Text size="small" subdued>{awaiting ? (awaitingLaunch?.error ? "Failed" : "Starting") : "Not started"}</Text></span>
+                </div>
+                <div className="thread-head-model">
+                  <SelectFieldSync
+                    label="Model"
+                    hideLabel
+                    disableSearch
+                    disableClearButton
+                    options={modelOptions}
+                    value={modelOptions.find((o) => o.id === newModel) ?? null}
+                    onSelectedOptionChange={(o) => o && setPickedModel(String(o.id))}
+                  />
+                </div>
+              </div>
+              {launchError && <Alert status="danger" title={launchError} role="alert" />}
+              <div className="thread-log" role="log" aria-label="Messages">
+                <div className="thread-items">
+                  <Text subdued>Your message becomes this controller's instructions. It plans the work and starts the sessions it needs.</Text>
+                  {awaiting && (awaitingLaunch?.error
+                    ? <Alert status="danger" title={`${awaiting.name} didn't start: ${awaitingLaunch.error}`} role="alert" />
+                    : <Text subdued size="small" role="status">Starting {awaiting.name}; it opens here when it's ready.</Text>)}
+                </div>
+              </div>
+              {composerDivider}
+              <Composer
+                key={NEW_CONTROLLER_DRAFT}
+                sessionId={NEW_CONTROLLER_DRAFT}
+                label="Message a new controller"
+                allowAttachments={false}
+                sending={launching}
+                blocked={null}
+                height={composerHeight}
+                onSend={launchSend}
+              />
+            </>
+          ) : !selected ? (
+            <Text subdued>Select a session, or New controller to start one.</Text>
           ) : (
             <>
               <div className="thread-head">
@@ -745,32 +1034,7 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
                 />
                 </div>
               </div>
-              <div
-                className="composer-divider"
-                role="separator"
-                aria-orientation="horizontal"
-                aria-label="Resize message box"
-                aria-valuemin={COMPOSER_MIN}
-                aria-valuemax={COMPOSER_MAX}
-                aria-valuenow={composerHeight}
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === "ArrowUp") { e.preventDefault(); resizeComposer(composerHeight + 24); }
-                  if (e.key === "ArrowDown") { e.preventDefault(); resizeComposer(composerHeight - 24); }
-                }}
-                onPointerDown={(e) => {
-                  e.preventDefault();
-                  const startY = e.clientY;
-                  const startH = composerHeight;
-                  const move = (ev: PointerEvent) => resizeComposer(startH + (startY - ev.clientY));
-                  const up = () => {
-                    window.removeEventListener("pointermove", move);
-                    window.removeEventListener("pointerup", up);
-                  };
-                  window.addEventListener("pointermove", move);
-                  window.addEventListener("pointerup", up);
-                }}
-              />
+              {composerDivider}
               <Composer
                 key={selected.id}
                 sessionId={selected.id}
@@ -785,6 +1049,15 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
         </section>
         <ColumnDivider className="column-divider-attrs" label="Resize session details" width={attrsWidth} min={SIDE_MIN} max={SIDE_MAX} direction={-1} onChange={resizeAttrs} />
         <aside className="pane pane-attrs" aria-label="Session details">
+          {isNew && (
+            <>
+              <Text variant="headline" el="h4" size="small">Details</Text>
+              <dl className="details">
+                <dt>Role</dt><dd>Controller</dd>
+                <dt>Model</dt><dd>{newModel}</dd>
+              </dl>
+            </>
+          )}
           {selected && (() => {
             const repos = selected.repos?.length ? selected.repos : selected.repo ? [selected.repo] : [];
             const branches = selected.branches?.length ? selected.branches : selected.branch ? [selected.branch] : [];

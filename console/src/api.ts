@@ -31,7 +31,8 @@ export const getSecrets = () => call<SecretsView>("GET", "/api/secrets");
 export const saveSecret = (name: SecretName, value: string) => call<SecretsView>("PUT", `/api/secrets/${name}`, { value });
 export const removeSecret = (name: SecretName) => call<SecretsView>("DELETE", `/api/secrets/${name}`);
 export const getSessionOrder = () => call<{ sessions: string[]; groups: string[] }>("GET", "/api/session-order");
-export const saveSessionOrder = (o: { sessions: string[]; groups: string[] }) => call<{ sessions: string[]; groups: string[] }>("PUT", "/api/session-order", o);
+/** `groups` left out keeps the stored ones. */
+export const saveSessionOrder = (o: { sessions: string[]; groups?: string[] }) => call<{ sessions: string[]; groups: string[] }>("PUT", "/api/session-order", o);
 export const getHubState = () => call<HubState>("GET", "/api/hub/state");
 /**
  * Launches a controller in the background (`202`): it shows in the state's `launches` until a poll lists it. Rejects with

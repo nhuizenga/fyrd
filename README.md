@@ -43,7 +43,7 @@ To update, run `/plugin marketplace update fyrd`, then `claude plugin update fyr
 - `/fyrd:status` shows the URL, the session count, the questions waiting, the GitHub sign-in and how sessions get their session skills (`inline`, or `installed` from the fyrd plugin).
 - `/fyrd:down` stops the server.
 
-In the console, open Sessions and use the **New controller** form at the top: pick a model, type your request and choose **Send**. Each controller runs that one request with its own swarm, shown nested under it; send another for the next request. [docs/controller-skills.md](docs/controller-skills.md) covers how a controller is launched, how it gets its instructions, swarms and the parent tag, the Standing and Unassigned groups, cascade archive and the session cap.
+In the console, open Sessions and select **New controller**, pinned at the top of the session list: it opens like a session that hasn't started, with a model picker and the message box. Pick a model, type your request and send it; the new controller's session opens there once it's running. Each controller runs that one request with its own swarm, shown nested under it; send another for the next request. [docs/controller-skills.md](docs/controller-skills.md) covers how a controller is launched, how it gets its instructions, swarms and the parent tag, the Standing and Unassigned groups, cascade archive and the session cap.
 
 ### Skills
 

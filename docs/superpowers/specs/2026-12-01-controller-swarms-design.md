@@ -235,8 +235,12 @@ In `console/src/prNudges.ts`:
   - Its subtitle is the first line of its launch instructions.
   - Collapsed, it shows a child count and bubbles up any pending question or need-input marker from a child.
 - **Children.** They are indented under their controller and ordered by role, then name (the existing role order).
-- **Order.** Controllers sort with those needing input first, then by most recent activity.
-  - *Builder's call:* whether drag-reorder is kept for controllers.
+- **Order.** By default controllers sort by most recent activity. A need-input marker bubbles up but does not move a row.
+  - *Owner's call (later):* every row can be reordered, by drag and drop or Move up / Move down, saved through `/api/session-order` (its `sessions` list holds the ids in display order).
+  - Controllers move among controllers, dragging a swarm with them. Children move only within their own controller, and Standing and Unassigned each within themselves. A drop across groups or swarms is refused.
+  - The saved order wins. A session it doesn't hold goes on top of its group in the default order, so new controllers and children show first.
+  - Reordering is off while a search is active. The New controller row and launch rows can't be moved.
+- **Rename.** Every row can be renamed, a controller's too. A controller is known by id, never by title, and a launch's name avoids both the registry's names and the live titles.
 - **Selection.** Selecting any row, controller or child, opens its thread in the existing thread pane. The existing composer sends to it. That is how the owner gives a controller more instructions or nudges a reviewer.
 - **Archive.** Archiving a controller row asks for confirmation that names the child count, then cascades (§6.7).
 - **Grouping.** Persona grouping (`groupSessions`, `sessionOrder.ts:33`) is replaced by this tree in the list pane.

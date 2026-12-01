@@ -28,7 +28,7 @@ describe("buildSwarms", () => {
     expect(tree.unassigned).toEqual([]);
   });
 
-  it("sorts controllers needing input first, then by most recent activity", () => {
+  it("sorts controllers by most recent activity; needing input bubbles up but doesn't reorder", () => {
     const tree = buildSwarms([
       ctl("old", "controller-old", { lastActivity: "2026-12-01T08:00:00Z" }),
       ctl("new", "controller-new", { lastActivity: "2026-12-01T10:00:00Z" }),
@@ -37,11 +37,34 @@ describe("buildSwarms", () => {
       child("b", "builder-b", "builder", "old", { lastActivity: "2026-12-01T11:00:00Z" }),
       child("q", "validator-q", "validator", "asks"),
     ], [], (id) => id === "q", "");
-    expect(tree.swarms.map((s) => s.controller.id)).toEqual(["asks", "old", "new"]);
+    expect(tree.swarms.map((s) => s.controller.id)).toEqual(["old", "new", "asks"]);
     // A child's question bubbles to its controller.
-    expect(tree.swarms[0].needsInput).toBe(true);
-    expect(tree.swarms[1].needsInput).toBe(false);
-    expect(tree.swarms[1].lastActivity).toBe("2026-12-01T11:00:00Z");
+    expect(tree.swarms[2].needsInput).toBe(true);
+    expect(tree.swarms[0].needsInput).toBe(false);
+    expect(tree.swarms[0].lastActivity).toBe("2026-12-01T11:00:00Z");
+  });
+
+  it("a saved order wins; sessions it doesn't hold go first in their group, in the default order", () => {
+    const sessions = [
+      ctl("c1", "controller-1", { lastActivity: "2026-12-01T08:00:00Z" }),
+      ctl("c2", "controller-2", { lastActivity: "2026-12-01T09:00:00Z" }),
+      ctl("c3", "controller-3", { lastActivity: "2026-12-01T07:00:00Z" }),
+      ctl("cNew", "controller-new", { lastActivity: "2026-12-01T06:00:00Z" }),
+      child("b", "builder-b", "builder", "c1"),
+      child("a", "builder-a", "builder", "c1"),
+      child("z", "reviewer-z", "reviewer", "c1"),
+      child("y", "validator-y", "validator", "c1"),
+      session({ id: "t", title: "tuner", role: "tuner", standing: true }),
+      session({ id: "m", title: "monitor", role: "monitor", standing: true }),
+      session({ id: "o1", title: "builder-o1" }),
+      session({ id: "o2", title: "builder-o2" }),
+    ];
+    const tree = buildSwarms(sessions, [], () => false, "", ["c3", "c1", "c2", "a", "b", "t", "m", "o2", "o1"]);
+    expect(tree.swarms.map((s) => s.controller.id)).toEqual(["cNew", "c3", "c1", "c2"]);
+    // y and z are new: on top, by role then name; then the saved a, b.
+    expect(titles(tree.swarms[2].children)).toEqual(["reviewer-z", "validator-y", "builder-a", "builder-b"]);
+    expect(titles(tree.standing)).toEqual(["tuner", "monitor"]);
+    expect(titles(tree.unassigned)).toEqual(["builder-o2", "builder-o1"]);
   });
 
   it("puts fyrd-parent-none and legacy tuner/monitor in standing", () => {

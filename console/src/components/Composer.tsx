@@ -25,14 +25,18 @@ export const writeStored = (key: string, value: string) => {
  *
  * Files can be attached with the button, by dropping them on the box or by pasting; they upload at once and go with
  * the message as `fileIds` (the text may then be empty). Attachments belong to this mount and are not kept in storage.
+ * With `allowAttachments` false (a new controller's launch can't carry files) there is no button, and dropped or
+ * pasted files are swallowed (not opened by the browser) and ignored.
  */
-function Composer({ sessionId, sending, blocked, hint, height, onSend }: {
+function Composer({ sessionId, sending, blocked, hint, height, onSend, label = "Message this session", allowAttachments = true }: {
   sessionId: string;
   sending: boolean;
   blocked: string | null;
   hint?: string;
   height: number;
   onSend: (text: string, fileIds: string[], fileNames: string[]) => Promise<boolean>;
+  label?: string;
+  allowAttachments?: boolean;
 }) {
   const [draft, setDraftState] = useState(() => readStored(DRAFT_KEY(sessionId)) ?? "");
   const setDraft = (value: string) => {
@@ -75,11 +79,11 @@ function Composer({ sessionId, sending, blocked, hint, height, onSend }: {
   };
 
   return (
-    <div className="composer" {...attachmentHandlers(att, sending)}>
+    <div className="composer" {...attachmentHandlers(att, sending || !allowAttachments)}>
       <div className="composer-input" style={{ height }}>
         <Textarea
           ref={boxRef}
-          label="Message this session"
+          label={label}
           hint={hint}
           value={draft}
           readOnly={sending}
@@ -93,10 +97,10 @@ function Composer({ sessionId, sending, blocked, hint, height, onSend }: {
           }}
         />
       </div>
-      <AttachmentChips att={att} disabled={sending} />
+      {allowAttachments && <AttachmentChips att={att} disabled={sending} />}
       <span className="sr-only" aria-live="polite">{sending ? "Sending…" : failed ? "Message not sent" : ""}</span>
       <div className="composer-actions">
-        <AttachButton att={att} disabled={sending} />
+        {allowAttachments ? <AttachButton att={att} disabled={sending} /> : <span />}
         <span className="composer-hints">
           <span className="composer-hint" role="img" aria-label="Enter to send" title="Enter to send">
             <Icon svg={EnterIcon} size="small" color="var(--a2-foreground-color-subdued)" />
