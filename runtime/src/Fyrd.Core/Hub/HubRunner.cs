@@ -242,7 +242,7 @@ public sealed partial class HubRunner(
 
         // Views carry costs when published; interrupts and Controller messages come after, so slow calls never delay them.
         CostPass? costPass = null;
-        var costLive = views.Select(v => (v.Id, v.Title)).ToList();
+        var costLive = views.Select(v => (v.Id, v.Title, v.ParentId)).ToList();
         try
         {
             costPass = guard.Build(costLive.Select(l => l.Id).ToList());
@@ -290,8 +290,8 @@ public sealed partial class HubRunner(
         {
             try
             {
-                var controllerLive = sessions.Any(x => registry.IsLaunched(x.Id) && !failed.Contains(x.Id));
-                lastError ??= await guard.EnforceAsync(costLive, costPass, controllerLive, ct);
+                var liveControllers = LiveControllers.Where(c => !failed.Contains(c)).ToHashSet(StringComparer.Ordinal);
+                lastError ??= await guard.EnforceAsync(costLive, costPass, liveControllers, ct);
             }
             catch (Exception e) when (e is not (CloudSessionAuthException or ClaudeAuthMissingException)
                                       && (e is not OperationCanceledException || !ct.IsCancellationRequested))
