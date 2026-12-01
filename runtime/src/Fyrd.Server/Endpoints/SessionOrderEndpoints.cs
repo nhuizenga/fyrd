@@ -13,7 +13,9 @@ internal static class SessionOrderEndpoints
         group.MapPut("/", (OrderBody? body, SessionOrderStore store) =>
         {
             if (body is null) return Results.Problem("Body is required.", statusCode: StatusCodes.Status400BadRequest);
-            var order = SessionOrder.Normalize(body.Sessions, body.Groups);
+            // A list the body leaves out keeps what is stored (the console omits groups it never managed to read).
+            var stored = body.Sessions is null || body.Groups is null ? store.Load() : null;
+            var order = SessionOrder.Normalize(body.Sessions ?? stored!.Sessions, body.Groups ?? stored!.Groups);
             if (order is null) return Results.Problem($"At most {SessionOrder.MaxEntries} entries per list.", statusCode: StatusCodes.Status400BadRequest);
             store.Save(order);
             return Results.Ok(order);

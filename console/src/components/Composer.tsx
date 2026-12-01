@@ -25,8 +25,8 @@ export const writeStored = (key: string, value: string) => {
  *
  * Files can be attached with the button, by dropping them on the box or by pasting; they upload at once and go with
  * the message as `fileIds` (the text may then be empty). Attachments belong to this mount and are not kept in storage.
- * With `allowAttachments` false (a new controller's launch can't carry files) there is no button and drops and
- * pastes of files are ignored.
+ * With `allowAttachments` false (a new controller's launch can't carry files) there is no button, and dropped or
+ * pasted files are swallowed (not opened by the browser) and ignored.
  */
 function Composer({ sessionId, sending, blocked, hint, height, onSend, label = "Message this session", allowAttachments = true }: {
   sessionId: string;
@@ -79,7 +79,7 @@ function Composer({ sessionId, sending, blocked, hint, height, onSend, label = "
   };
 
   return (
-    <div className="composer" {...(allowAttachments ? attachmentHandlers(att, sending) : {})}>
+    <div className="composer" {...attachmentHandlers(att, sending || !allowAttachments)}>
       <div className="composer-input" style={{ height }}>
         <Textarea
           ref={boxRef}

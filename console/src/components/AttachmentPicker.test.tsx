@@ -109,6 +109,17 @@ describe("Composer attachments", () => {
     expect(api.uploadFile).toHaveBeenCalledTimes(2);
   });
 
+  it("without attachments a dropped or pasted file is swallowed, not opened by the browser", () => {
+    render(<Composer sessionId="a" sending={false} blocked={null} height={80} onSend={vi.fn()} allowAttachments={false} />);
+    const box = screen.getByLabelText("Message this session");
+    // fireEvent returns false when a handler called preventDefault.
+    expect(fireEvent.dragOver(box, { dataTransfer: { files: [file("dropped.txt")], types: ["Files"] } })).toBe(false);
+    expect(fireEvent.drop(box, { dataTransfer: { files: [file("dropped.txt")], types: ["Files"] } })).toBe(false);
+    expect(fireEvent.paste(box, { clipboardData: { files: [file("pasted.png", "x", "image/png")] } })).toBe(false);
+    expect(api.uploadFile).not.toHaveBeenCalled();
+    expect(screen.queryByText("dropped.txt")).not.toBeInTheDocument();
+  });
+
   it("keeps the files when the send fails", async () => {
     renderComposer(vi.fn().mockResolvedValue(false));
     await attach(file());

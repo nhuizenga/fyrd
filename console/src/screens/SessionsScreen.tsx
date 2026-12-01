@@ -212,31 +212,72 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
   const [order, setOrder] = useState<SessionOrder>(EMPTY_ORDER);
   // Set once the owner reorders: a saved order that loads after that must not undo the move.
   const reordered = useRef(false);
+  // Whether the saved order has been read. Saves wait while it loads, so they never write over the stored groups with
+  // none; if it can't be read, saves leave the groups out and the server keeps the stored ones.
+  const orderLoad = useRef<"loading" | "ok" | "failed">("loading");
+  const savedGroups = useRef<string[]>([]);
+  // One save at a time, so an earlier order can't land last; a move made meanwhile waits, and only the newest goes.
+  const saving = useRef(false);
+  const pendingSave = useRef<string[] | null>(null);
+  const flushOrder = () => {
+    if (saving.current || orderLoad.current === "loading" || !pendingSave.current) return;
+    const sessions = pendingSave.current;
+    pendingSave.current = null;
+    saving.current = true;
+    void (async () => {
+      try {
+        await api.saveSessionOrder(orderLoad.current === "ok" ? { sessions, groups: savedGroups.current } : { sessions });
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        saving.current = false;
+        flushOrder();
+      }
+    })();
+  };
   useEffect(() => {
     void (async () => {
       try {
         const o = await api.getSessionOrder();
+        savedGroups.current = o?.groups ?? [];
+        orderLoad.current = "ok";
         if (o && !reordered.current) setOrder({ sessions: o.sessions ?? [], groups: o.groups ?? [] });
-      } catch { /* the default order is fine */ }
+      } catch {
+        orderLoad.current = "failed"; // the default order is fine
+      }
+      flushOrder();
     })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const tree = buildSwarms(all, [...serverLaunches, ...sentLaunches.filter((x) => !serverLaunches.some((s) => s.pendingId === x.pendingId))], needsInput, search, order.sessions);
   const q = search.trim();
   // Reordering works on what is shown, so it is off while a search hides sessions.
   const canReorder = q === "";
-  const [dragging, setDragging] = useState<string | null>(null);
+  const [dragging, setDraggingState] = useState<string | null>(null);
+  // Also kept in a ref: the first dragover can arrive before the render that follows dragstart.
+  const draggingRef = useRef<string | null>(null);
+  const setDragging = (id: string | null) => {
+    draggingRef.current = id;
+    setDraggingState(id);
+  };
   // The row a drag is over, and whether it would take the drop.
   const [dropOver, setDropOver] = useState<{ id: string; ok: boolean } | null>(null);
   /** Saves `next` (a whole order from `orderOf`, so the ids of sessions that are gone drop out); null changes nothing. */
   const applyOrder = (next: string[] | null) => {
     if (!next) return;
     reordered.current = true;
-    const saved = { sessions: next, groups: order.groups };
-    setOrder(saved);
-    void (async () => {
-      try { await api.saveSessionOrder(saved); } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
-    })();
+    setOrder((o) => ({ ...o, sessions: next }));
+    pendingSave.current = next;
+    flushOrder();
   };
+  // A session that goes mid-drag (archived, or gone from a poll) ends the drag.
+  useEffect(() => {
+    if (dragging && !all.some((s) => s.id === dragging)) {
+      setDragging(null);
+      setDropOver(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dragging, state?.sessions]);
   const childCount = (controllerId: string) => all.filter((s) => s.parentId === controllerId && !isController(s)).length;
   const onLaunched = (l: Launched) => {
     setSentLaunches((x) => [...x, { ...l, startedAt: new Date().toISOString(), sessionId: null, error: null, done: false }]);
@@ -278,6 +319,16 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
     if (isNew) navigate("sessions", launchedId);
   }, [launchedId, isNew]);
   const awaitingLaunch = awaiting ? [...serverLaunches, ...sentLaunches].find((l) => l.pendingId === awaiting.pendingId) : undefined;
+  // The awaited launch is gone with no session to open (dismissed after failing, or dropped): stop waiting on it.
+  const awaitingGone = !!awaiting && !launchedId && !awaitingLaunch;
+  useEffect(() => {
+    if (awaitingGone) setAwaiting(null);
+  }, [awaitingGone]);
+  // A launch's listed-at-send ids are needed only while it shows as sent from here or is the one awaited.
+  useEffect(() => {
+    for (const id of [...listedAtLaunch.current.keys()])
+      if (id !== awaiting?.pendingId && !sentLaunches.some((l) => l.pendingId === id)) listedAtLaunch.current.delete(id);
+  }, [sentLaunches, awaiting]);
   const dismissLaunch = (pendingId: string) =>
     run(async () => {
       try {
@@ -641,16 +692,21 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
       } : undefined,
       onDragEnd: end,
       onDragOver: (e: React.DragEvent) => {
-        if (!dragging || dragging === s.id) return;
-        const ok = canDrop(tree, dragging, s.id);
+        const from = draggingRef.current;
+        if (!from || from === s.id) return;
+        const ok = canDrop(tree, from, s.id);
         if (ok) e.preventDefault();
         e.dataTransfer.dropEffect = ok ? "move" : "none";
         if (dropOver?.id !== s.id || dropOver.ok !== ok) setDropOver({ id: s.id, ok });
       },
-      onDragLeave: () => setDropOver((o) => (o?.id === s.id ? null : o)),
+      onDragLeave: (e: React.DragEvent) => {
+        // Moving onto the row's own children (its buttons) fires a leave too: still over the row.
+        if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+        setDropOver((o) => (o?.id === s.id ? null : o));
+      },
       onDrop: (e: React.DragEvent) => {
         e.preventDefault();
-        if (dragging) applyOrder(dropOn(tree, dragging, s.id));
+        if (draggingRef.current) applyOrder(dropOn(tree, draggingRef.current, s.id));
         end();
       },
     };
@@ -885,7 +941,7 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
               <div className="thread-head">
                 <div>
                   <Text variant="headline" el="h3" size="medium">New controller</Text>
-                  <span className="thread-status"><Text size="small" subdued>{awaiting ? "Starting" : "Not started"}</Text></span>
+                  <span className="thread-status"><Text size="small" subdued>{awaiting ? (awaitingLaunch?.error ? "Failed" : "Starting") : "Not started"}</Text></span>
                 </div>
                 <div className="thread-head-model">
                   <SelectFieldSync

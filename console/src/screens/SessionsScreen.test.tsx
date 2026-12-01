@@ -191,6 +191,41 @@ describe("new controller", () => {
     await vi.waitFor(() => expect(window.location.hash).toBe("#/sessions/session_new"));
   });
 
+  it("a launch that fails shows Failed, and once dismissed the view is back to Not started", async () => {
+    vi.mocked(api.launchController).mockResolvedValue({ pendingId: "launch_x", name: "controller-2612011500" });
+    vi.mocked(api.dismissLaunch).mockResolvedValue(undefined);
+    const onChanged = vi.fn();
+    const { rerender } = render(<Routed state={swarms()} onChanged={onChanged} />);
+    await openNew();
+    await userEvent.type(box(), "Ship it{Enter}");
+    const thread = screen.getByRole("region", { name: "Conversation" });
+    await within(thread).findByText("Starting");
+    const failed = launch({ pendingId: "launch_x", error: "The claude CLI is not installed or not on PATH." });
+    rerender(<Routed state={swarms({ launches: [failed] })} onChanged={onChanged} />);
+    expect(await within(thread).findByText("Failed")).toBeInTheDocument();
+    expect(within(thread).getByRole("alert")).toHaveTextContent("didn't start: The claude CLI is not installed");
+    await userEvent.click(screen.getByRole("button", { name: "Dismiss controller-2612011500" }));
+    // The poll after the dismiss no longer lists the launch.
+    rerender(<Routed state={swarms()} onChanged={onChanged} />);
+    expect(await within(thread).findByText("Not started")).toBeInTheDocument();
+    expect(within(thread).queryByText(/it opens here when it's ready/)).not.toBeInTheDocument();
+    expect(within(thread).queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("a launch dropped without a session (dismissed elsewhere) stops showing as starting", async () => {
+    vi.mocked(api.launchController).mockResolvedValue({ pendingId: "launch_x", name: "controller-2612011500" });
+    const onChanged = vi.fn();
+    const { rerender } = render(<Routed state={swarms()} onChanged={onChanged} />);
+    await openNew();
+    await userEvent.type(box(), "Ship it{Enter}");
+    const thread = screen.getByRole("region", { name: "Conversation" });
+    rerender(<Routed state={swarms({ launches: [launch({ pendingId: "launch_x" })] })} onChanged={onChanged} />);
+    await within(thread).findByText("Starting");
+    rerender(<Routed state={swarms()} onChanged={onChanged} />);
+    expect(await within(thread).findByText("Not started")).toBeInTheDocument();
+    expect(within(thread).queryByText(/it opens here when it's ready/)).not.toBeInTheDocument();
+  });
+
   it("a launch from the server shows as starting until its session is listed", () => {
     renderScreen(swarms({ launches: [launch()] }));
     const list = screen.getByRole("list", { name: "Starting controllers" });
@@ -336,7 +371,7 @@ describe("reordering", () => {
   };
 
   beforeEach(() => {
-    vi.mocked(api.saveSessionOrder).mockImplementation(async (o) => o);
+    vi.mocked(api.saveSessionOrder).mockImplementation(async (o) => ({ groups: [], ...o }));
   });
 
   it("applies the saved order; a session it doesn't hold goes on top of its group", async () => {
@@ -368,12 +403,13 @@ describe("reordering", () => {
 
   it("dragging a controller onto another moves its swarm; a child onto a sibling reorders the swarm", async () => {
     renderScreen(swarms());
+    await vi.waitFor(() => expect(api.getSessionOrder).toHaveBeenCalled());
     expect(rowItem("c2")).toHaveAttribute("draggable", "true");
     expect(drag("c2", "c1")).toBe(true);
     expect(swarmOrder()).toEqual(["controller-2612010915 swarm", "controller-2612011430 swarm"]);
     expect(drag("b1", "v1")).toBe(true);
     expect(childOrder("controller-2612011430")).toEqual(["validator-a1", "builder-a1"]);
-    expect(api.saveSessionOrder).toHaveBeenCalledTimes(2);
+    await vi.waitFor(() => expect(api.saveSessionOrder).toHaveBeenCalledTimes(2));
   });
 
   it("refuses a drop across swarms or groups, and marks the refused target", async () => {
@@ -422,6 +458,70 @@ describe("reordering", () => {
     const starting = within(screen.getByRole("list", { name: "Starting controllers" })).getByRole("listitem");
     expect(starting).not.toHaveAttribute("draggable", "true");
     expect(within(starting).queryByRole("button", { name: /^Move / })).not.toBeInTheDocument();
+  });
+
+  it("rapid moves save one at a time, and the last save is the final order", async () => {
+    const saves: { resolve: () => void }[] = [];
+    vi.mocked(api.saveSessionOrder).mockImplementation((o) => new Promise((resolve) => saves.push({ resolve: () => resolve(o as never) })));
+    renderScreen(swarms());
+    await vi.waitFor(() => expect(api.getSessionOrder).toHaveBeenCalled());
+    await userEvent.click(screen.getByRole("button", { name: "Move builder-a1 down" }));
+    await userEvent.click(screen.getByRole("button", { name: "Move controller-2612010915 up" }));
+    await userEvent.click(screen.getByRole("button", { name: "Move builder-a1 up" }));
+    // One save in flight: the later moves wait for it.
+    expect(api.saveSessionOrder).toHaveBeenCalledTimes(1);
+    expect(api.saveSessionOrder).toHaveBeenLastCalledWith({ sessions: ["c1", "v1", "b1", "c2", "r2", "t", "o"], groups: [] });
+    await act(async () => saves[0].resolve());
+    // Only the newest pending order goes next.
+    await vi.waitFor(() => expect(api.saveSessionOrder).toHaveBeenCalledTimes(2));
+    expect(api.saveSessionOrder).toHaveBeenLastCalledWith({ sessions: ["c2", "r2", "c1", "b1", "v1", "t", "o"], groups: [] });
+    await act(async () => saves[1].resolve());
+    expect(api.saveSessionOrder).toHaveBeenCalledTimes(2);
+  });
+
+  it("a move before the saved order has loaded waits for it, keeping its groups", async () => {
+    let loaded!: (o: { sessions: string[]; groups: string[] }) => void;
+    vi.mocked(api.getSessionOrder).mockImplementation(() => new Promise((r) => { loaded = r; }));
+    renderScreen(swarms());
+    await userEvent.click(screen.getByRole("button", { name: "Move builder-a1 down" }));
+    expect(api.saveSessionOrder).not.toHaveBeenCalled();
+    await act(async () => loaded({ sessions: [], groups: ["builder"] }));
+    await vi.waitFor(() => expect(api.saveSessionOrder).toHaveBeenCalledWith({ sessions: ["c1", "v1", "b1", "c2", "r2", "t", "o"], groups: ["builder"] }));
+    // The move stands: the loaded order doesn't undo it.
+    expect(childOrder("controller-2612011430")).toEqual(["validator-a1", "builder-a1"]);
+  });
+
+  it("when the saved order can't be read, a move saves the sessions only, never empty groups", async () => {
+    vi.mocked(api.getSessionOrder).mockRejectedValue(new Error("offline"));
+    renderScreen(swarms());
+    await vi.waitFor(() => expect(api.getSessionOrder).toHaveBeenCalled());
+    await userEvent.click(screen.getByRole("button", { name: "Move builder-a1 down" }));
+    await vi.waitFor(() => expect(api.saveSessionOrder).toHaveBeenCalledWith({ sessions: ["c1", "v1", "b1", "c2", "r2", "t", "o"] }));
+  });
+
+  it("moving onto a row's own children doesn't clear its drop mark", () => {
+    renderScreen(swarms());
+    const data = { effectAllowed: "", dropEffect: "", setData: () => {}, getData: () => "" };
+    fireEvent.dragStart(rowItem("c2"), { dataTransfer: data });
+    fireEvent.dragOver(rowItem("c1"), { dataTransfer: data });
+    // jsdom has no DragEvent to carry relatedTarget: a MouseEvent of the same type stands in.
+    const leave = (to: Element) => fireEvent(rowItem("c1"), new MouseEvent("dragleave", { bubbles: true, relatedTarget: to }));
+    leave(rowButton("controller-2612011430"));
+    expect(rowItem("c1")).toHaveClass("drop-target");
+    leave(document.body);
+    expect(rowItem("c1")).not.toHaveClass("drop-target");
+  });
+
+  it("a drag ends when the dragged session leaves the list", () => {
+    const onChanged = vi.fn();
+    const { rerender } = render(<Routed state={swarms()} onChanged={onChanged} />);
+    const data = { effectAllowed: "", dropEffect: "", setData: () => {}, getData: () => "" };
+    fireEvent.dragStart(rowItem("c2"), { dataTransfer: data });
+    const base = swarms();
+    rerender(<Routed state={{ ...base, sessions: base.sessions.filter((s) => s.id !== "c2" && s.id !== "r2") }} onChanged={onChanged} />);
+    fireEvent.dragOver(rowItem("c1"), { dataTransfer: data });
+    expect(rowItem("c1")).not.toHaveClass("drop-refused");
+    expect(rowItem("c1")).not.toHaveClass("drop-target");
   });
 
   it("a save that fails shows the error", async () => {
