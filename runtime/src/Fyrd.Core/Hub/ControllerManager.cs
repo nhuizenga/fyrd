@@ -159,7 +159,7 @@ public sealed partial class ControllerManager
             }
             else
             {
-                id = await _owner.CreateAsync(SessionDescription, LaunchDirectory, ct);
+                id = await _owner.CreateAsync(SessionDescription, LaunchDirectory, null, ct);
                 if (!SessionIdRegex().IsMatch(id))
                     throw new HubConfigException($"The claude CLI returned an unexpected session id ({id}).");
                 lock (_stateLock) SaveState(_state with { PendingId = id });
