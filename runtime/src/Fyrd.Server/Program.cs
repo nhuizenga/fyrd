@@ -85,6 +85,7 @@ builder.Services.AddSingleton<NotificationDismissals>();
 builder.Services.AddSingleton<SessionPullRequests>();
 builder.Services.AddSingleton<CostLedger>();
 builder.Services.AddSingleton<CostGuard>();
+builder.Services.AddSingleton<SwarmCascade>();
 builder.Services.AddSingleton<HubRunner>();
 builder.Services.AddSingleton<SessionProgress>();
 builder.Services.AddSingleton<SummaryLog>(sp => new SummaryLog(sp.GetRequiredService<FyrdPaths>()));

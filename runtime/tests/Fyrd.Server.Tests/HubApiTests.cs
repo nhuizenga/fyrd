@@ -222,6 +222,191 @@ public class HubApiTests
         Assert.Equal([SessionId], f.Cloud.Archived);
     }
 
+    private static HubSessionView Controller(string id) =>
+        new(id, "controller-2612011430", "controller", "idle", null, null, null, null, ["fyrd-hub", "fyrd-role-controller"]);
+
+    private static HubSessionView ChildView(string id, string? parent, string role = "builder", bool standing = false) =>
+        new(id, id, role, "idle", null, null, null, null,
+            ["fyrd-hub", "fyrd-role-" + role, "fyrd-parent-" + (parent ?? "none")]) { ParentId = parent, Standing = standing };
+
+    [Fact]
+    public async Task Archive_Controller_ArchivesItThenItsChildren()
+    {
+        using var f = new FyrdFactory();
+        var state = f.Services.GetRequiredService<HubState>();
+        state.Publish([Controller("session_c1"), ChildView("session_b1", "session_c1"), ChildView("session_r1", "session_c1", "reviewer"),
+            Controller("session_c2"), ChildView("session_b2", "session_c2"), ChildView("session_t", null, "tuner", standing: true)], []);
+
+        var r = await f.CreateClient().PostAsync("/api/hub/sessions/session_c1/archive", null);
+
+        Assert.Equal(HttpStatusCode.NoContent, r.StatusCode);
+        Assert.Equal(["session_c1", "session_b1", "session_r1"], f.Cloud.Archived);
+        Assert.True(state.PollRequested.IsCompleted);
+    }
+
+    [Fact]
+    public async Task Archive_Controller_ChildArchiveFails_Still204()
+    {
+        using var f = new FyrdFactory();
+        f.Services.GetRequiredService<HubState>().Publish(
+            [Controller("session_c1"), ChildView("session_b1", "session_c1"), ChildView("session_b2", "session_c1")], []);
+        f.Cloud.OnArchive = id => { if (id == "session_b1") throw new CloudSessionApiException(500, "busy"); };
+
+        var r = await f.CreateClient().PostAsync("/api/hub/sessions/session_c1/archive", null);
+
+        Assert.Equal(HttpStatusCode.NoContent, r.StatusCode);
+        Assert.Equal(["session_c1", "session_b2"], f.Cloud.Archived);
+    }
+
+    [Fact]
+    public async Task Archive_Child_ArchivesOnlyIt()
+    {
+        using var f = new FyrdFactory();
+        f.Services.GetRequiredService<HubState>().Publish(
+            [Controller("session_c1"), ChildView("session_b1", "session_c1"), ChildView("session_b2", "session_c1")], []);
+        Assert.Equal(HttpStatusCode.NoContent, (await f.CreateClient().PostAsync("/api/hub/sessions/session_b1/archive", null)).StatusCode);
+        Assert.Equal(["session_b1"], f.Cloud.Archived);
+    }
+
+    [Fact]
+    public async Task Controllers_Post_Returns202WithPendingIdAndName()
+    {
+        using var f = new FyrdFactory();
+        SetEnvironment(f);
+        var controllers = f.Services.GetRequiredService<ControllerManager>();
+        f.Owner.CreatedIds.Enqueue("session_new1");
+
+        var r = await f.CreateClient().PostAsJsonAsync("/api/hub/controllers",
+            new { model = "claude-sonnet-5-5", instructions = "fix dbt lint\nall of it" });
+        await controllers.WhenIdle();
+
+        Assert.Equal(HttpStatusCode.Accepted, r.StatusCode);
+        var body = await ReadJson(r);
+        Assert.StartsWith("launch_", body.GetProperty("pendingId").GetString());
+        Assert.Matches("^controller-[0-9]{10}$", body.GetProperty("name").GetString());
+        var created = Assert.Single(f.Owner.Created);
+        Assert.Equal(new CreateOptions("claude-sonnet-5-5", body.GetProperty("name").GetString(), "auto"), created.Options);
+        var sent = Assert.Single(f.Owner.Sent);
+        Assert.Equal("session_new1", sent.SessionId);
+        Assert.StartsWith("You are a Fyrd Controller.", sent.Text);
+        Assert.Contains("environment_id: env_test1", sent.Text);
+        Assert.EndsWith("<owner-instructions>\nfix dbt lint\nall of it\n</owner-instructions>", sent.Text);
+        var entry = f.Services.GetRequiredService<ControllerRegistry>().Get("session_new1")!;
+        Assert.Equal("fix dbt lint", entry.Summary);
+        Assert.True(entry.Delivered);
+        Assert.Empty(f.Cloud.Created);
+    }
+
+    [Fact]
+    public async Task Controllers_TwoPostsConcurrently_BothAccepted_No409()
+    {
+        using var f = new FyrdFactory();
+        var controllers = f.Services.GetRequiredService<ControllerManager>();
+        f.Owner.HoldCreate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        f.Owner.CreatedIds.Enqueue("session_a1");
+        f.Owner.CreatedIds.Enqueue("session_b1");
+        var c = f.CreateClient();
+
+        var a = await c.PostAsJsonAsync("/api/hub/controllers", new { model = "claude-sonnet-5-5", instructions = "one" });
+        var b = await c.PostAsJsonAsync("/api/hub/controllers", new { model = "claude-opus-5-5", instructions = "two" });
+
+        Assert.Equal(HttpStatusCode.Accepted, a.StatusCode);
+        Assert.Equal(HttpStatusCode.Accepted, b.StatusCode);
+        Assert.NotEqual((await ReadJson(a)).GetProperty("name").GetString(), (await ReadJson(b)).GetProperty("name").GetString());
+        var launches = (await ReadJson(await c.GetAsync("/api/hub/state"))).GetProperty("launches");
+        Assert.Equal(2, launches.GetArrayLength());
+        Assert.All(launches.EnumerateArray(), l => Assert.Equal(JsonValueKind.Null, l.GetProperty("sessionId").ValueKind));
+        f.Owner.HoldCreate.SetResult();
+        await controllers.WhenIdle();
+        Assert.Equal(2, f.Owner.Sent.Count);
+    }
+
+    [Fact]
+    public async Task Controllers_Post_AtCap_409WithCountText()
+    {
+        using var f = new FyrdFactory();
+        f.Services.GetRequiredService<HubState>().Publish(
+            Enumerable.Range(0, 20).Select(i => View($"session_s{i}")).ToList(), []);
+        var r = await f.CreateClient().PostAsJsonAsync("/api/hub/controllers", new { model = "claude-sonnet-5-5", instructions = "x" });
+        Assert.Equal(HttpStatusCode.Conflict, r.StatusCode);
+        Assert.Equal("20/20 sessions live", (await ReadJson(r)).GetProperty("detail").GetString());
+        Assert.Empty(f.Owner.Created);
+    }
+
+    [Theory]
+    [InlineData("""{"instructions":"x"}""")]
+    [InlineData("""{"model":"claude-sonnet-5-5","instructions":"  "}""")]
+    [InlineData("""{"model":"claude-sonnet-5-5"}""")]
+    [InlineData("""{"model":"-x","instructions":"x"}""")]
+    [InlineData("null")]
+    public async Task Controllers_Post_BadBody_400(string json)
+    {
+        using var f = new FyrdFactory();
+        var r = await f.CreateClient().PostAsync("/api/hub/controllers",
+            new StringContent(json, System.Text.Encoding.UTF8, "application/json"));
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        Assert.Empty(f.Owner.Created);
+    }
+
+    [Fact]
+    public async Task State_HasLaunches_NoControllerField()
+    {
+        using var f = new FyrdFactory();
+        f.Owner.FailCreate = new OwnerMessageException("claude didn't create a session: nope");
+        var controllers = f.Services.GetRequiredService<ControllerManager>();
+        var c = f.CreateClient();
+        await c.PostAsJsonAsync("/api/hub/controllers", new { model = "claude-sonnet-5-5", instructions = "fix it\nmore" });
+        await controllers.WhenIdle();
+
+        var body = await ReadJson(await c.GetAsync("/api/hub/state"));
+
+        Assert.False(body.TryGetProperty("controller", out _));
+        var l = Assert.Single(body.GetProperty("launches").EnumerateArray());
+        Assert.StartsWith("launch_", l.GetProperty("pendingId").GetString());
+        Assert.Equal("fix it", l.GetProperty("summary").GetString());
+        Assert.Equal("claude-sonnet-5-5", l.GetProperty("model").GetString());
+        Assert.Contains("nope", l.GetProperty("error").GetString());
+        Assert.Equal(JsonValueKind.Null, l.GetProperty("sessionId").ValueKind);
+        Assert.True(l.TryGetProperty("startedAt", out _));
+        Assert.True(l.TryGetProperty("name", out _));
+    }
+
+    [Fact]
+    public async Task Launch_Dismiss_204ThenGoneFromState()
+    {
+        using var f = new FyrdFactory();
+        f.Owner.FailCreate = new OwnerMessageException("nope");
+        var controllers = f.Services.GetRequiredService<ControllerManager>();
+        var c = f.CreateClient();
+        var id = (await ReadJson(await c.PostAsJsonAsync("/api/hub/controllers", new { model = "claude-sonnet-5-5", instructions = "x" })))
+            .GetProperty("pendingId").GetString();
+        await controllers.WhenIdle();
+
+        Assert.Equal(HttpStatusCode.NoContent, (await c.PostAsync($"/api/hub/controllers/launches/{id}/dismiss", null)).StatusCode);
+        Assert.Equal(0, (await ReadJson(await c.GetAsync("/api/hub/state"))).GetProperty("launches").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task Launch_Dismiss_Unknown_404()
+    {
+        using var f = new FyrdFactory();
+        var r = await f.CreateClient().PostAsync("/api/hub/controllers/launches/launch_nope/dismiss", null);
+        Assert.Equal(HttpStatusCode.NotFound, r.StatusCode);
+    }
+
+    [Theory]
+    [InlineData("/api/hub/controller")]
+    [InlineData("/api/hub/controller/create")]
+    [InlineData("/api/hub/controller/retire")]
+    public async Task OldControllerRoutes_Gone(string route)
+    {
+        using var f = new FyrdFactory();
+        var r = await f.CreateClient().PostAsync(route, null);
+        Assert.Equal(HttpStatusCode.NotFound, r.StatusCode);
+        Assert.Empty(f.Owner.Created);
+        Assert.Empty(f.Cloud.Archived);
+    }
+
     [Fact]
     public async Task Archive_NotHubSession_404_NothingArchived()
     {
@@ -1425,8 +1610,9 @@ public class HubApiTests
     public async Task MessageAndResume_Controller_UnblockedUnderFyrdBlock()
     {
         using var f = new FyrdFactory();
-        SeedCost(f, Cost(80, exempt: true), "session_ctl1"); // the guard never blocks the Controller
         var c = f.CreateClient();
+        await CreateController(f, c);
+        SeedCost(f, Cost(80, exempt: true), "session_ctl1"); // the guard never blocks a launched controller
         Assert.Equal(HttpStatusCode.NoContent,
             (await c.PostAsJsonAsync("/api/hub/sessions/session_ctl1/message", new { text = "hi" })).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await c.PostAsync("/api/hub/sessions/session_ctl1/resume", null)).StatusCode);

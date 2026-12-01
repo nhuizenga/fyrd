@@ -8,7 +8,7 @@ using Microsoft.Extensions.Options;
 
 namespace Fyrd.Server.Endpoints;
 
-/// <summary>The console's hub API: state, Controller, hub-session actions, question answers, personas and hub memory.</summary>
+/// <summary>The console's hub API: state, controller launches, hub-session actions, question answers, personas and hub memory.</summary>
 internal static partial class HubEndpoints
 {
     private const int MaxText = 20_000;
@@ -28,6 +28,7 @@ internal static partial class HubEndpoints
     private sealed record PersonaModelBody(string? Model);
     private sealed record PrBody(string? Url, bool? Force = null);
     private sealed record AnswerBody(string? Choice, string? Text, string[]? FileIds = null);
+    private sealed record LaunchBody(string? Model, string? Instructions);
 
     public static IEndpointRouteBuilder MapHub(this IEndpointRouteBuilder app)
     {
@@ -57,6 +58,29 @@ internal static partial class HubEndpoints
                 launches = controllers.Launches,
             });
         }));
+
+        // The New controller form: launches a controller in the background (the CLI takes up to minutes) and answers at
+        // once. The launch shows in /state's launches until a poll lists the new session. Launches run concurrently.
+        group.MapPost("/controllers", (LaunchBody? body, HubState state, ControllerManager controllers) => Cloud(() =>
+        {
+            if (string.IsNullOrWhiteSpace(body?.Model)) return Task.FromResult(Bad("Body { model, instructions } is required."));
+            if (string.IsNullOrWhiteSpace(body.Instructions)) return Task.FromResult(Bad("Instructions are required."));
+            try
+            {
+                var launch = controllers.Start(new LaunchRequest(body.Model, body.Instructions), state.Sessions.Count);
+                return Task.FromResult(Results.Accepted(value: new { pendingId = launch.PendingId, name = launch.Name }));
+            }
+            catch (ArgumentException e)
+            {
+                return Task.FromResult(Bad(e.Message.Split(" (Parameter", 2)[0]));
+            }
+        }));
+
+        // The console's dismiss on a failed launch row.
+        group.MapPost("/controllers/launches/{pendingId}/dismiss", (string pendingId, ControllerManager controllers) =>
+            controllers.Dismiss(pendingId)
+                ? Results.NoContent()
+                : Results.Problem("No such finished launch.", statusCode: StatusCodes.Status404NotFound));
 
         // Live transcript: relays the cloud session's own event stream as Server-Sent Events of TranscriptItems.
         group.MapGet("/sessions/{id}/stream", async (string id, HttpContext http, HubState state, ICloudSessions cloud,
@@ -175,11 +199,21 @@ internal static partial class HubEndpoints
                 return Results.NoContent();
             })));
 
-        // The console's trash button: archives the session; the next poll drops it from the list.
+        // The console's trash button: archives the session; the next poll drops it from the list. A controller takes its
+        // swarm with it: every session the last poll listed as its child, at once rather than on the next pass. A child
+        // that fails (or is already gone) is left to the poll's cascade.
         group.MapPost("/sessions/{id}/archive", (string id, HubState state, ICloudSessions cloud, CancellationToken ct) =>
             InHub(id, state, () => Cloud(async () =>
             {
+                var sessions = state.Sessions;
                 await cloud.ArchiveAsync(id, ct);
+                if (sessions.First(s => s.Id == id).Role == "controller")
+                    foreach (var child in sessions.Where(s => s.ParentId == id && s.Id != id))
+                    {
+                        try { await cloud.ArchiveAsync(child.Id, ct); }
+                        catch (Exception e) when (e is CloudSessionApiException or HttpRequestException
+                                                      or TaskCanceledException { InnerException: TimeoutException }) { }
+                    }
                 state.RequestPoll();
                 return Results.NoContent();
             })));
@@ -704,8 +738,8 @@ internal static partial class HubEndpoints
             ? action()
             : Task.FromResult(Results.Problem($"Session '{id}' is not a hub session.", statusCode: StatusCodes.Status404NotFound));
 
-    /// <summary>Runs a cloud call; auth and API failures become 502, a missing hub setting becomes 400, a Controller create
-    /// already running becomes 409.</summary>
+    /// <summary>Runs a cloud call; auth and API failures become 502, a missing hub setting becomes 400, a controller launch
+    /// past <c>session_cap</c> becomes 409.</summary>
     private static Task<IResult> Cloud(Func<Task<IResult>> action) => ApiErrors.RunAsync(async () =>
     {
         try
