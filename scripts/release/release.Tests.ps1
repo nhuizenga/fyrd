@@ -136,7 +136,7 @@ Describe 'Test-ToolPackage' {
 Describe 'Test-PluginFile' {
     It 'keeps <_>' -ForEach @(
         '.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', 'commands/up.md',
-        'skills/builder/SKILL.md', 'skills/checkouts/checkouts.mjs', 'skills/persona-seed-history.json',
+        'skills/builder/SKILL.md', 'skills/checkouts/checkouts.mjs', 'skills/github/gh.mjs', 'skills/persona-seed-history.json', 'bin/fyrd',
         'skills/tuner/ledger.html', 'scripts/fyrd.mjs', 'scripts/lib.mjs',
         'docs/session-skills.md', 'docs/releases.md', 'README.md', 'LICENSE'
     ) {
@@ -148,7 +148,7 @@ Describe 'Test-PluginFile' {
         'scripts/probe-cloud-create.Tests.ps1', 'scripts/probe-cloud-create.ps1', 'scripts/test-conpty.ps1',
         'scripts/seed-history.mjs', 'scripts/release/build-plugin-zip.ps1', 'docs/reference/cloud-session-web-api.md',
         'docs/superpowers/plans/x.md', '.github/workflows/release.yml', 'CLAUDE.md',
-        '.gitignore', 'skills/checkouts/checkouts.test.mjs', '.claude-plugin/sub/x.json'
+        '.gitignore', 'skills/checkouts/checkouts.test.mjs', '.claude-plugin/sub/x.json', 'scripts/gh.test.mjs', 'bin/other', 'bin/fyrd.test.mjs', 'runtime/src/Fyrd.Server/bin/fyrd'
     ) {
         Test-PluginFile -Path $_ | Should -BeFalse
     }
@@ -158,7 +158,7 @@ Describe 'Get-PluginFiles on the repo' {
     BeforeAll { $script:files = @(Get-PluginFiles -Files (Get-TrackedFiles -Root (Join-Path $PSScriptRoot '../..'))) }
     It 'has everything /fyrd:up needs' {
         foreach ($f in '.claude-plugin/plugin.json', '.claude-plugin/marketplace.json', 'commands/up.md', 'commands/down.md',
-            'commands/status.md', 'scripts/fyrd.mjs', 'scripts/lib.mjs', 'skills/persona-seed-history.json', 'docs/session-skills.md') {
+            'commands/status.md', 'bin/fyrd', 'scripts/fyrd.mjs', 'scripts/lib.mjs', 'skills/persona-seed-history.json', 'skills/github/gh.mjs', 'docs/session-skills.md') {
             $script:files | Should -Contain $f
         }
     }
