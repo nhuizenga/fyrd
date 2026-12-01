@@ -159,11 +159,11 @@ public sealed class HubSeedTests : IDisposable
     }
 
     [Fact]
-    public void Controller_DispatchesButNeverRelaysBetweenPeasants()
+    public void Controller_IsAMatchmaker_NeverARelay()
     {
         var d = Get("controller").Definition;
-        Assert.Contains("You dispatch; you don't coordinate.", d, StringComparison.Ordinal);
-        Assert.Contains("You add no persona text for them to its `append_system_prompt`.", d, StringComparison.Ordinal);
+        Assert.Contains("You are a matchmaker, not a relay.", d, StringComparison.Ordinal);
+        Assert.Contains("You add no other role's persona text to its `append_system_prompt`.", d, StringComparison.Ordinal);
         foreach (var relay in new[] { "Controller session:", "Validation request:", "Validation failed:", "Review request:" })
             Assert.DoesNotContain(relay, d, StringComparison.Ordinal);
     }
@@ -600,7 +600,9 @@ public sealed class HubSeedTests : IDisposable
         Assert.Contains("\"Investigate {input}\"", d, StringComparison.Ordinal);
         Assert.Contains("`fyrd:investigate`", d, StringComparison.Ordinal);
         Assert.Contains("`monitor`, `investigator` and `tuner`", d, StringComparison.Ordinal);
-        Assert.Contains("load that persona's plugin skill (`fyrd:validator`, `fyrd:reviewer`, `fyrd:investigator`) itself", d, StringComparison.Ordinal);
+        // Nothing loads a persona skill as a subagent any more: other personas are sessions the controller introduces.
+        Assert.DoesNotContain("`fyrd:validator`", d, StringComparison.Ordinal);
+        Assert.DoesNotContain("`fyrd:reviewer`", d, StringComparison.Ordinal);
     }
 
     [Fact]

@@ -277,7 +277,7 @@ public sealed partial class ClaudeCliOwnerMessages : IOwnerMessages
 
     private static OwnerMessageException Mismatch(string a, string b) =>
         new($"claude printed two different session ids ({a} and {b}), so Fyrd can't tell which one it created. Find the " +
-            "new \"Controller\" session on claude.ai/code, archive it, and create the Controller again.");
+            "new controller-… session on claude.ai/code, archive it, and send the new controller again.");
 
     /// <summary>
     /// The reason the CLI is waiting for an answer nobody will give (it runs in a hidden terminal), or null. Fyrd types
@@ -289,11 +289,11 @@ public sealed partial class ClaudeCliOwnerMessages : IOwnerMessages
         if (text.Contains("trust this folder", StringComparison.OrdinalIgnoreCase) ||
             text.Contains("Quick safety check", StringComparison.OrdinalIgnoreCase))
             return $"claude asked whether to trust the folder it runs in ({workingDirectory}). Open a terminal there, run " +
-                   "`claude`, choose \"Yes, I trust this folder\", then type /exit, and create the Controller again.";
+                   "`claude`, choose \"Yes, I trust this folder\", then type /exit, and send the new controller again.";
         if (text.Contains("Choose the text style", StringComparison.OrdinalIgnoreCase) ||
             text.Contains("Select login method", StringComparison.OrdinalIgnoreCase))
             return "claude is asking first-run setup questions. Run `claude` once in a terminal, finish its setup, then " +
-                   "type /exit and create the Controller again.";
+                   "type /exit and send the new controller again.";
         return null;
     }
 

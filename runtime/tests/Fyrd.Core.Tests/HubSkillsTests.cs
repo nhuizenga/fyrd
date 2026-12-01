@@ -150,7 +150,7 @@ public sealed class HubSkillsTests
     {
         foreach (var n in Names)
             Assert.DoesNotContain("subagent-persona", Read(n), StringComparison.Ordinal);
-        Assert.Contains("Nothing else: a peasant that runs persona subagents has them load the persona skills themselves.", Read("peasant"), StringComparison.Ordinal);
+        Assert.Contains("Nothing else: no other role's persona text.", Read("peasant"), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -159,7 +159,7 @@ public sealed class HubSkillsTests
         var text = Read("investigate");
         Assert.Contains("fyrd-role-investigator", text, StringComparison.Ordinal);
         Assert.Contains("<peasant-persona id=\"investigator\" …>", text, StringComparison.Ordinal);
-        Assert.Contains("Never start an Investigator because a peasant asked", text, StringComparison.Ordinal);
+        Assert.Contains("A child's `Need an investigator for …` request is a persona request (the controller persona's Persona requests), not this skill.", text, StringComparison.Ordinal);
         Assert.Contains("post nothing anywhere", text, StringComparison.Ordinal);
         Assert.Contains("publish your findings as a claude.ai artifact", text, StringComparison.OrdinalIgnoreCase);
     }
@@ -192,7 +192,9 @@ public sealed class HubSkillsTests
     {
         var text = Read("peasant");
         Assert.Contains("`Base branch:` line", text, StringComparison.Ordinal);
-        Assert.Contains("Never start a Validator or Reviewer because a peasant asked", text, StringComparison.Ordinal);
+        Assert.Contains("introduce it to the Builder", text, StringComparison.Ordinal);
+        Assert.Contains("in your own swarm", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("Never start a Validator or Reviewer because a peasant asked", text, StringComparison.Ordinal);
         foreach (var relay in new[] { "Validation request:", "Validation failed:", "Review request:" })
             Assert.DoesNotContain(relay, text, StringComparison.Ordinal);
         foreach (var heading in new[] { "## Owner asks for a validation or review" })
