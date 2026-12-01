@@ -218,6 +218,20 @@ public sealed class HubRunnerTests : IDisposable
     }
 
     [Fact]
+    public async Task Poll_LaunchWhoseSessionWentBeforeAnyListing_PrunedFromLaunches()
+    {
+        _owner.CreatedIds.Enqueue("session_gone");
+        var done = await _controller.LaunchAsync(
+            new ControllerLaunch("launch_gone", "controller-x", "do it", "claude-sonnet-5-5", _time.GetUtcNow()), "do it", default);
+        Assert.Null(done.Error);
+        _cloud.SetByTag("fyrd-hub");
+
+        await Make().PollOnceAsync(default);
+
+        Assert.Empty(_controller.Launches);
+    }
+
+    [Fact]
     public async Task Poll_ListedLaunch_PrunedFromLaunches()
     {
         await CreateController("session_ctl", "controller-2612011430");

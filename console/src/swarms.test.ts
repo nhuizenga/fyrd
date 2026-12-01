@@ -9,7 +9,7 @@ const child = (id: string, title: string, role: string, parentId: string, o: Par
   session({ id, title, role, parentId, ...o });
 const launch = (o: Partial<ControllerLaunch> = {}): ControllerLaunch => ({
   pendingId: "launch_1", name: "controller-2612011430", summary: "rework session mgmt", model: "claude-opus-5-5",
-  startedAt: "2026-12-01T14:30:00Z", sessionId: null, error: null, ...o,
+  startedAt: "2026-12-01T14:30:00Z", sessionId: null, error: null, done: false, ...o,
 });
 const never = () => false;
 const titles = (list: { title: string }[]) => list.map((s) => s.title);

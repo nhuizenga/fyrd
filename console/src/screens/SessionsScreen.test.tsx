@@ -67,7 +67,7 @@ const rowButton = (name: string) =>
   screen.getAllByRole("button", { name: new RegExp(name) }).find((b) => b.className.includes("row-btn"))!;
 const launch = (o: Partial<ControllerLaunch> = {}): ControllerLaunch => ({
   pendingId: "launch_1", name: "controller-2612011500", summary: "ship the docs", model: "claude-opus-5-5",
-  startedAt: "2026-12-01T15:00:00Z", sessionId: null, error: null, ...o,
+  startedAt: "2026-12-01T15:00:00Z", sessionId: null, error: null, done: false, ...o,
 });
 const before = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
 
@@ -133,6 +133,14 @@ describe("new controller", () => {
     expect(list).toHaveTextContent("controller-2612011500");
     expect(list).toHaveTextContent("starting…");
     expect(within(list).queryByRole("button", { name: /Dismiss/ })).not.toBeInTheDocument();
+  });
+
+  it("a finished launch whose session never listed can still be dismissed", async () => {
+    vi.mocked(api.dismissLaunch).mockResolvedValue(undefined);
+    renderScreen(swarms({ launches: [launch({ sessionId: "session_gone", done: true })] }));
+    const list = screen.getByRole("list", { name: "Starting controllers" });
+    await userEvent.click(within(list).getByRole("button", { name: "Dismiss controller-2612011500" }));
+    expect(api.dismissLaunch).toHaveBeenCalledWith("launch_1");
   });
 
   it("a failed launch row shows its error and can be dismissed", async () => {

@@ -261,7 +261,7 @@ public sealed partial class HubRunner(
         var liveIds = sessions.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
         // A session this pass could not read is alive as far as anyone knows: only the cloud's own answer reaps one.
         var reapLive = liveIds.Concat(failed).ToHashSet(StringComparer.Ordinal);
-        launcher.Prune(liveIds);
+        launcher.Prune(liveIds, goneControllers);
         foreach (var (name, post) in new (string, Func<Task>)[]
                  {
                      ("cascade", () => CascadeAsync(sessions, ct)),

@@ -41,7 +41,7 @@ export interface HubSessionView {
 
 /**
  * A controller launch no poll has listed yet: *starting…* while `sessionId` and `error` are null, or failed (`error`) until
- * the owner dismisses it. It drops off once a poll lists its session.
+ * the owner dismisses it. It drops off once a poll lists its session. `done` once it finished: it can be dismissed then.
  */
 export interface ControllerLaunch {
   pendingId: string;
@@ -51,6 +51,7 @@ export interface ControllerLaunch {
   startedAt: string;
   sessionId: string | null;
   error: string | null;
+  done: boolean;
 }
 
 /** One of a session's pull requests with live GitHub status (`GET /api/hub/sessions/{id}/pull-requests`). */

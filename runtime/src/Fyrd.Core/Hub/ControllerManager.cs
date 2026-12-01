@@ -14,8 +14,9 @@ public sealed record LaunchRequest(string Model, string Instructions);
 /// </summary>
 /// <param name="PendingId"><c>launch_…</c>: the launch's own id, before the session has one.</param>
 /// <param name="Summary">The first line of the instructions (<see cref="ControllerRegistry.SummaryOf"/>).</param>
+/// <param name="Done">The launch has finished (succeeded or failed), so the owner may dismiss its row.</param>
 public sealed record ControllerLaunch(string PendingId, string Name, string Summary, string Model,
-    DateTimeOffset StartedAt, string? SessionId = null, string? Error = null);
+    DateTimeOffset StartedAt, string? SessionId = null, string? Error = null, bool Done = false);
 
 /// <summary>A controller launch would take Fyrd past <c>session_cap</c>; the message is <c>"{live}/{cap} sessions live"</c>.</summary>
 public sealed class SessionCapException(string message) : InvalidOperationException(message);
@@ -170,6 +171,7 @@ public sealed partial class ControllerManager
         {
             result = pending with { Error = e.Message };
         }
+        result = result with { Done = true };
         lock (_lock)
             if (_launches.ContainsKey(pending.PendingId)) _launches[pending.PendingId] = (result, true);
         _state?.RequestPoll();
@@ -248,12 +250,16 @@ public sealed partial class ControllerManager
             return _launches.TryGetValue(pendingId, out var l) && l.Done && _launches.Remove(pendingId);
     }
 
-    /// <summary>Drops the successful launches whose session a poll listed: the session's own row replaces them.</summary>
-    public void Prune(IReadOnlySet<string> listedIds)
+    /// <summary>
+    /// Drops the successful launches whose session a poll listed (the session's own row replaces them), and those whose
+    /// session is known gone: read as archived or missing (<paramref name="goneIds"/>), or no longer in the registry.
+    /// </summary>
+    public void Prune(IReadOnlySet<string> listedIds, IReadOnlySet<string>? goneIds = null)
     {
         lock (_lock)
             foreach (var (key, l) in _launches.ToList())
-                if (l.Done && l.Launch.Error is null && l.Launch.SessionId is { } id && listedIds.Contains(id))
+                if (l.Done && l.Launch.Error is null && l.Launch.SessionId is { } id
+                    && (listedIds.Contains(id) || goneIds?.Contains(id) == true || !_registry.Contains(id)))
                     _launches.Remove(key);
     }
 

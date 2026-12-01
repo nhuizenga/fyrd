@@ -301,6 +301,47 @@ public sealed class ControllerManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task Prune_DropsDoneLaunchWhoseSessionIsGoneBeforeAnyListing()
+    {
+        var m = Make();
+        _owner.CreatedIds.Enqueue("session_ok");
+        await m.LaunchAsync(Pending() with { PendingId = "launch_ok" }, "x", default);
+
+        m.Prune(new HashSet<string>(), new HashSet<string> { "session_ok" });
+
+        Assert.Empty(m.Launches);
+    }
+
+    [Fact]
+    public async Task Prune_DropsDoneLaunchWhoseSessionLeftTheRegistry_KeepsInFlight()
+    {
+        _owner.CreatedIds.Enqueue("session_ok");
+        var m = Make();
+        await m.LaunchAsync(Pending() with { PendingId = "launch_ok" }, "x", default);
+        _owner.HoldCreate = new TaskCompletionSource();
+        var inFlight = m.Start(new LaunchRequest("claude-sonnet-5-5", "y"), 0);
+        _registry.Remove("session_ok");
+
+        m.Prune(new HashSet<string>());
+
+        Assert.Equal([inFlight.PendingId], m.Launches.Select(l => l.PendingId));
+        _owner.HoldCreate.SetResult();
+        await m.WhenIdle();
+    }
+
+    [Fact]
+    public async Task Launches_MarkFinishedLaunchesDone()
+    {
+        _owner.HoldCreate = new TaskCompletionSource();
+        var m = Make();
+        m.Start(new LaunchRequest("claude-sonnet-5-5", "x"), 0);
+        Assert.False(Assert.Single(m.Launches).Done);
+        _owner.HoldCreate.SetResult();
+        await m.WhenIdle();
+        Assert.True(Assert.Single(m.Launches).Done);
+    }
+
+    [Fact]
     public async Task Dismiss_RemovesFailedLaunch_ReturnsFalseForUnknown()
     {
         _owner.FailCreate = new OwnerMessageException("nope");

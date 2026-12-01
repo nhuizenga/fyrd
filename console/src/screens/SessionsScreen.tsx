@@ -178,7 +178,7 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
   const q = search.trim();
   const childCount = (controllerId: string) => all.filter((s) => s.parentId === controllerId && !isController(s)).length;
   const onLaunched = (l: Launched) => {
-    setSentLaunches((x) => [...x, { ...l, startedAt: new Date().toISOString(), sessionId: null, error: null }]);
+    setSentLaunches((x) => [...x, { ...l, startedAt: new Date().toISOString(), sessionId: null, error: null, done: false }]);
     void onChanged();
   };
   const dismissLaunch = (pendingId: string) =>
@@ -633,7 +633,8 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
                         ? <span className="launch-error" role="alert">{l.error}</span>
                         : <span className="session-row-progress">starting…</span>}
                     </span>
-                    {l.error && (
+                    {/* Any finished launch: a backstop for one whose session went before a poll listed it. */}
+                    {(l.error || l.done) && (
                       <Button appearance="ghost" size="small" aria-label={`Dismiss ${l.name}`} onClick={() => dismissLaunch(l.pendingId)}>Dismiss</Button>
                     )}
                   </li>
