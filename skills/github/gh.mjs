@@ -102,16 +102,18 @@ const versioned = [`X-GitHub-Api-Version: ${API_VERSION}`];
 /** Every item of a list endpoint, page by page (`per_page=100&page=N`); fails rather than return a truncated list. */
 function readAll(api, path, { key, query = {}, headers, maxPages = MAX_PAGES } = {}) {
   const items = [];
-  let total = null;
+  let total = null, first = null, incompleteResults = false;
   for (let page = 1; page <= maxPages; page++) {
     const body = api(get(path, { ...query, per_page: String(PER_PAGE), page: String(page) }, headers));
     const rows = key ? body?.[key] : body;
     if (!Array.isArray(rows)) throw new Error(`${path} page ${page} did not answer a list`);
     if (key && body.total_count !== undefined) total = body.total_count;
+    if (page === 1) first = body;
+    if (key && body.incomplete_results === true) incompleteResults = true;
     items.push(...rows);
-    if (rows.length < PER_PAGE) return { items, total, complete: true };
+    if (rows.length < PER_PAGE) return { items, total, first, incompleteResults, complete: true };
   }
-  return { items, total, complete: false };
+  return { items, total, first, incompleteResults, complete: false };
 }
 function readEvery(api, path, opts) {
   const r = readAll(api, path, opts);
@@ -166,15 +168,21 @@ export const COMMANDS = {
       const base = `repos/${repo}`;
       return {
         plan: [get(`${base}/pulls/${n}`), ...["pulls/%/files", "pulls/%/commits", "pulls/%/reviews", "pulls/%/comments", "issues/%/comments", "issues/%/timeline"].map((p) => get(`${base}/${p.replace("%", n)}`, { per_page: "100", page: "N" }))],
-        run: (api) => ({
-          pull: api(get(`${base}/pulls/${n}`)),
-          files: readEvery(api, `${base}/pulls/${n}/files`),
-          commits: readEvery(api, `${base}/pulls/${n}/commits`),
-          reviews: readEvery(api, `${base}/pulls/${n}/reviews`),
-          reviewComments: readEvery(api, `${base}/pulls/${n}/comments`),
-          comments: readEvery(api, `${base}/issues/${n}/comments`),
-          timeline: readEvery(api, `${base}/issues/${n}/timeline`),
-        }),
+        run(api) {
+          const pull = api(get(`${base}/pulls/${n}`));
+          const files = readEvery(api, `${base}/pulls/${n}/files`);
+          const commits = readEvery(api, `${base}/pulls/${n}/commits`);
+          // The lists must be the whole PR: a count that differs from the PR's own is an error, never a shorter list.
+          if (files.length !== pull?.changed_files) throw new Error(`read ${files.length} files but the pull request says it changed ${pull?.changed_files}: the list is not the whole diff`);
+          if (commits.length !== pull?.commits) throw new Error(`read ${commits.length} commits but the pull request says it has ${pull?.commits}: the list is not the whole branch`);
+          return {
+            pull, files, commits,
+            reviews: readEvery(api, `${base}/pulls/${n}/reviews`),
+            reviewComments: readEvery(api, `${base}/pulls/${n}/comments`),
+            comments: readEvery(api, `${base}/issues/${n}/comments`),
+            timeline: readEvery(api, `${base}/issues/${n}/timeline`),
+          };
+        },
       };
     },
   },
@@ -233,11 +241,24 @@ export const COMMANDS = {
     },
   },
   "auto-merge": {
-    usage: `auto-merge <owner/repo> <number> ${OWNER_FLAG} [--merge-method merge|squash|rebase]`, positionals: 2, flags: { "--merge-method": "value" }, merges: true,
+    usage: `auto-merge <owner/repo> <number> ${OWNER_FLAG} --expected-head <40-char sha> [--merge-method merge|squash|rebase]`, positionals: 2,
+    flags: { "--expected-head": "value", "--merge-method": "value" }, merges: true,
     build([repo, n], flags) {
+      if (!Object.hasOwn(flags, "--expected-head")) throw new Refusal("auto-merge needs --expected-head <sha>: the head commit you validated and reviewed");
+      const expected = shaArg(flags["--expected-head"], "--expected-head");
+      const pull = get(`repos/${repo}/pulls/${n}`);
       const call = { method: "POST", path: `repos/${repo}/pulls/${n}/ccr/auto_merge` };
       if (Object.hasOwn(flags, "--merge-method")) call.input = { merge_method: methodArg(flags["--merge-method"]) };
-      return { plan: [call], run: (api) => api(call) };
+      return {
+        plan: [pull, call],
+        run(api) {
+          // The queue call takes no SHA, so the head is read again right before it and the call is refused (nothing is queued) on any difference.
+          const head = api(pull)?.head?.sha;
+          if (!SHA.test(head ?? "")) throw new Refusal("the pull request answer has no head SHA: nothing queued");
+          if (head.toLowerCase() !== expected) throw new Refusal(`the head is ${head.toLowerCase()}, not the expected ${expected}: nothing queued`);
+          return api(call);
+        },
+      };
     },
   },
   merge: {
@@ -257,13 +278,16 @@ export const COMMANDS = {
     build([repo, n]) {
       const pull = get(`repos/${repo}/pulls/${n}`);
       return {
-        plan: [pull, get(`repos/${repo}/commits/<head sha>/check-runs`, { per_page: "100", page: "N" })],
+        plan: [pull, get(`repos/${repo}/commits/<head sha>/check-runs`, { per_page: "100", page: "N" }), get(`repos/${repo}/commits/<head sha>/status`, { per_page: "100", page: "N" })],
         run(api) {
           const sha = api(pull)?.head?.sha;
           if (!SHA.test(sha ?? "")) throw new Error("the pull request answer has no head SHA");
           const all = readAll(api, `repos/${repo}/commits/${sha}/check-runs`, { key: "check_runs" });
           if (!all.complete) throw new Error(`more than ${MAX_PAGES * PER_PAGE} check runs: narrow the question`);
-          return { head_sha: sha, total_count: all.total, check_runs: all.items };
+          // Legacy commit statuses (not check runs) are a separate API: the combined state plus each status.
+          const st = readAll(api, `repos/${repo}/commits/${sha}/status`, { key: "statuses" });
+          if (!st.complete) throw new Error(`more than ${MAX_PAGES * PER_PAGE} commit statuses: narrow the question`);
+          return { head_sha: sha, total_count: all.total, check_runs: all.items, status: { state: st.first?.state ?? null, total_count: st.first?.total_count ?? st.items.length, statuses: st.items } };
         },
       };
     },
@@ -294,7 +318,7 @@ export const COMMANDS = {
         plan: [get(path, { q, per_page: "100", page: "N" })],
         run(api) {
           const r = readAll(api, path, { key: "items", query: { q }, maxPages: SEARCH_MAX_PAGES });
-          return { total_count: r.total, incomplete: !r.complete, items: r.items };
+          return { total_count: r.total, incomplete: !r.complete, incomplete_results: r.incompleteResults, items: r.items };
         },
       };
     },

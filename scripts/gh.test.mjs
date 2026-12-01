@@ -48,7 +48,7 @@ test("an unknown subcommand, a different case, or none is refused", () => {
 });
 
 for (const sub of ["merge", "auto-merge"]) {
-  const base = sub === "merge" ? ["merge", "o/r", "5", "--expected-head", SHA] : ["auto-merge", "o/r", "5"];
+  const base = [sub, "o/r", "5", "--expected-head", SHA];
 
   test(`${sub} refuses without --owner-approved and calls nothing`, () => {
     const r = run(base, { api: neverCalled });
@@ -71,19 +71,25 @@ for (const sub of ["merge", "auto-merge"]) {
       }
     }
     // The flag as the value of another flag is not the flag.
-    const asValue = sub === "merge" ? ["merge", "o/r", "5", "--expected-head", "--owner-approved"] : ["auto-merge", "o/r", "5", "--merge-method", "--owner-approved"];
+    const asValue = [sub, "o/r", "5", "--expected-head", "--owner-approved"];
     const r = run(asValue, { api: neverCalled });
     assert.notEqual(r.code, 0);
     assert.ok(r.err.includes(REFUSAL));
   });
 
   test(`${sub} with the flag makes exactly its one call`, () => {
-    const { api, calls } = recorder();
+    const { api, calls } = recorder(() => ({ head: { sha: SHA } }));
     const r = run([...base, "--owner-approved", "--merge-method", "squash"], { api });
     assert.equal(r.code, 0, r.err);
-    assert.equal(calls.length, 1);
-    if (sub === "merge") assert.deepEqual(calls[0], { method: "PUT", path: "repos/o/r/pulls/5/merge", input: { sha: SHA, merge_method: "squash" } });
-    else assert.deepEqual(calls[0], { method: "POST", path: "repos/o/r/pulls/5/ccr/auto_merge", input: { merge_method: "squash" } });
+    if (sub === "merge") {
+      assert.equal(calls.length, 1);
+      assert.deepEqual(calls[0], { method: "PUT", path: "repos/o/r/pulls/5/merge", input: { sha: SHA, merge_method: "squash" } });
+    } else {
+      // The head is read again right before the queue call.
+      assert.equal(calls.length, 2);
+      assert.deepEqual(calls[0], { method: "GET", path: "repos/o/r/pulls/5", query: undefined, headers: undefined });
+      assert.deepEqual(calls[1], { method: "POST", path: "repos/o/r/pulls/5/ccr/auto_merge", input: { merge_method: "squash" } });
+    }
   });
 
   test(`${sub} --dry-run with the flag prints the call and makes none`, () => {
@@ -92,6 +98,27 @@ for (const sub of ["merge", "auto-merge"]) {
     assert.equal(JSON.parse(r.out).dryRun, true);
   });
 }
+
+test("auto-merge is bound to the head: it needs --expected-head and queues nothing when the head moved or can't be read", () => {
+  const ok = ["auto-merge", "o/r", "5", "--owner-approved"];
+  const missing = run(ok, { api: neverCalled });
+  assert.equal(missing.code, 1);
+  assert.match(missing.err, /needs --expected-head/);
+  for (const sha of ["abc1234", SHA + "0", "HEAD", ""]) assert.equal(run([...ok, "--expected-head", sha], { api: neverCalled }).code, 2, JSON.stringify(sha));
+  const other = "f".repeat(40);
+  for (const answer of [{ head: { sha: other } }, { head: { sha: "main" } }, {}, null]) {
+    const { api, calls } = recorder(() => answer);
+    const r = run([...ok, "--expected-head", SHA], { api });
+    assert.equal(r.code, 1, JSON.stringify(answer));
+    assert.equal(calls.length, 1, "only the read, never the queue call");
+    assert.equal(calls[0].method, "GET");
+  }
+  const { api, calls } = recorder(() => ({ head: { sha: SHA.toUpperCase() } }));
+  assert.equal(run([...ok, "--expected-head", SHA.toUpperCase()], { api }).code, 0);
+  assert.equal(calls.length, 2);
+  const dry = run([...ok, "--expected-head", SHA, "--dry-run"], { api: neverCalled });
+  assert.deepEqual(JSON.parse(dry.out).calls.map((c) => c.method), ["GET", "POST"]);
+});
 
 test("merge needs the full head SHA of the commit that was validated", () => {
   const ok = ["merge", "o/r", "5", "--owner-approved"];
@@ -196,19 +223,33 @@ test("reads page with per_page=100 and page=N until a short page, and never retu
 });
 
 test("pr reads the pull request with its files, commits, reviews, comments and timeline", () => {
-  const { api, calls } = recorder((c) => (c.query ? [] : { number: 7 }));
+  const { api, calls } = recorder((c) => (c.query ? [] : { number: 7, changed_files: 0, commits: 0 }));
   const r = run(["pr", "o/r", "7"], { api });
   assert.equal(r.code, 0, r.err);
   assert.deepEqual(Object.keys(JSON.parse(r.out)), ["pull", "files", "commits", "reviews", "reviewComments", "comments", "timeline"]);
   assert.deepEqual(calls.map((c) => c.path), ["pulls/7", "pulls/7/files", "pulls/7/commits", "pulls/7/reviews", "pulls/7/comments", "issues/7/comments", "issues/7/timeline"].map((p) => `repos/o/r/${p}`));
 });
 
-test("checks reads the head commit's check runs", () => {
-  const { api, calls } = recorder((c) => (c.path.endsWith("/check-runs") ? { total_count: 1, check_runs: [{ name: "build" }] } : { head: { sha: SHA } }));
+test("pr fails when a list is not the whole diff or branch", () => {
+  const answer = (pull, n) => (c) => (c.path.endsWith("/files") ? (c.query.page === "1" ? Array.from({ length: n.files }, () => ({})) : []) : c.path.endsWith("/commits") ? (c.query.page === "1" ? Array.from({ length: n.commits }, () => ({})) : []) : c.query ? [] : pull);
+  const good = run(["pr", "o/r", "7"], { api: answer({ changed_files: 2, commits: 3 }, { files: 2, commits: 3 }) });
+  assert.equal(good.code, 0, good.err);
+  const files = run(["pr", "o/r", "7"], { api: answer({ changed_files: 5, commits: 3 }, { files: 2, commits: 3 }) });
+  assert.equal(files.code, 1);
+  assert.match(files.err, /read 2 files but .* 5/);
+  const commits = run(["pr", "o/r", "7"], { api: answer({ changed_files: 2, commits: 4 }, { files: 2, commits: 3 }) });
+  assert.equal(commits.code, 1);
+  assert.match(commits.err, /read 3 commits but .* 4/);
+  assert.equal(run(["pr", "o/r", "7"], { api: answer({}, { files: 0, commits: 0 }) }).code, 1, "no counts to check against: fail closed");
+});
+
+test("checks reads the head commit's check runs and its combined legacy statuses", () => {
+  const { api, calls } = recorder((c) => (c.path.endsWith("/check-runs") ? { total_count: 1, check_runs: [{ name: "build" }] } : c.path.endsWith("/status") ? { state: "failure", total_count: 1, statuses: [{ context: "ci/legacy", state: "failure" }] } : { head: { sha: SHA } }));
   const r = run(["checks", "o/r", "7"], { api });
   assert.equal(r.code, 0, r.err);
-  assert.deepEqual(JSON.parse(r.out), { head_sha: SHA, total_count: 1, check_runs: [{ name: "build" }] });
+  assert.deepEqual(JSON.parse(r.out), { head_sha: SHA, total_count: 1, check_runs: [{ name: "build" }], status: { state: "failure", total_count: 1, statuses: [{ context: "ci/legacy", state: "failure" }] } });
   assert.equal(calls[1].path, `repos/o/r/commits/${SHA}/check-runs`);
+  assert.equal(calls[2].path, `repos/o/r/commits/${SHA}/status`);
   // A pull request answer without a usable head SHA fails instead of reading some other ref.
   assert.equal(run(["checks", "o/r", "7"], { api: () => ({ head: { sha: "main" } }) }).code, 1);
 });
@@ -223,6 +264,11 @@ test("search sends the query as a field (spaces, quotes and non-ASCII intact) an
   const out = JSON.parse(r.out);
   assert.equal(out.incomplete, true);
   assert.equal(out.total_count, 5000);
+  assert.equal(out.incomplete_results, false);
+  // The API's own incomplete_results (a timed-out search) is passed on.
+  const slow = JSON.parse(run(["search", "code", "--query", "x"], { api: () => ({ total_count: 1, incomplete_results: true, items: [{}] }) }).out);
+  assert.equal(slow.incomplete_results, true);
+  assert.equal(slow.incomplete, false);
   for (const args of [["search", "users", "--query", "x"], ["search", "issues"], ["search", "issues", "--query", " "], ["search", "issues", "--query", "x".repeat(257)], ["search", "o/r", "--query", "x"]])
     assert.equal(run(args, { api: neverCalled }).code, 2, JSON.stringify(args));
 });
@@ -235,7 +281,7 @@ test("--dry-run prints the plan of every subcommand and calls nothing", () => {
     const argsOf = {
       pr: ["o/r", "7"], review: ["o/r", "7", "--file", review], reply: ["o/r", "7", "9", "--body", "x"], threads: ["o/r", "7"], resolve: ["o/r", "7", "9"],
       "open-draft": ["o/r", "--head", "a", "--base", "b", "--title", "t", "--body", "x"], ready: ["o/r", "7"], draft: ["o/r", "7"],
-      "auto-merge": ["o/r", "7", "--owner-approved"], merge: ["o/r", "7", "--owner-approved", "--expected-head", SHA], checks: ["o/r", "7"],
+      "auto-merge": ["o/r", "7", "--owner-approved", "--expected-head", SHA], merge: ["o/r", "7", "--owner-approved", "--expected-head", SHA], checks: ["o/r", "7"],
       "rerun-failed": ["o/r", "9"], stack: ["o/r", "7"], search: ["issues", "--query", "x"],
     };
     assert.deepEqual(Object.keys(argsOf).sort(), Object.keys(COMMANDS).sort(), "a case for every subcommand");
@@ -313,4 +359,30 @@ test("bin/fyrd with another command hands it to the next fyrd on PATH, or says t
     assert.equal(r.status, 7);
     assert.equal(r.stdout, "other:up a b\n");
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test("bin/fyrd with two plugin copies on PATH skips the other copy, and refuses when the guard is already set", { skip: process.platform === "win32" && "the stub is a shell script" }, () => {
+  const dir = tmp(), copy = tmp(), real = tmp();
+  try {
+    fs.mkdirSync(path.join(copy, "bin"));
+    const second = path.join(copy, "bin", "fyrd");
+    fs.copyFileSync(bin, second);
+    fs.chmodSync(second, 0o755);
+    fs.writeFileSync(path.join(real, "fyrd"), "#!/bin/sh\nprintf 'real:%s:%s\\n' \"$FYRD_BIN_SHIM\" \"$*\"\n", { mode: 0o755 });
+    const env = { ...process.env, PATH: [path.dirname(bin), path.dirname(second), real, path.dirname(process.execPath)].join(path.delimiter) };
+    const r = spawnSync(process.execPath, [bin, "up"], { encoding: "utf8", cwd: dir, env, timeout: 20000 });
+    assert.equal(r.status, 0, r.stderr);
+    assert.equal(r.stdout, "real:1:up\n");
+    // Only copies on PATH: no other fyrd, no loop.
+    const only = { ...process.env, PATH: [path.dirname(bin), path.dirname(second), path.dirname(process.execPath)].join(path.delimiter) };
+    const n = spawnSync(process.execPath, [bin, "up"], { encoding: "utf8", cwd: dir, env: only, timeout: 20000 });
+    assert.equal(n.status, 2);
+    assert.match(n.stderr, /No other `fyrd` command/);
+    // The env guard alone refuses, and gh is unaffected.
+    const g = spawnSync(process.execPath, [bin, "up"], { encoding: "utf8", cwd: dir, env: { ...env, FYRD_BIN_SHIM: "1" }, timeout: 20000 });
+    assert.equal(g.status, 2);
+    assert.match(g.stderr, /refusing to loop/);
+    const gh = spawnSync(process.execPath, [bin, "gh", "pr", "o/r", "5", "--dry-run"], { encoding: "utf8", cwd: dir, env: { ...env, FYRD_BIN_SHIM: "1" }, timeout: 20000 });
+    assert.equal(gh.status, 0, gh.stderr);
+  } finally { for (const d of [dir, copy, real]) fs.rmSync(d, { recursive: true, force: true }); }
 });
