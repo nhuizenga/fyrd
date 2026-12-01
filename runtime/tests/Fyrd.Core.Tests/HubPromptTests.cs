@@ -62,7 +62,7 @@ public sealed class HubPromptTests : IDisposable
             + "- `fyrd:build`: Start Builders: use when asked to build.\n- `fyrd:peasant`: Start peasants: use when asked to start one.\n</controller-skills>", installed, StringComparison.Ordinal);
         // A controller that started before the plugin was installed has none of them: it is told to have the owner start a new one.
         Assert.Contains("If the fyrd: skills are not in your skill list, this session started before the plugin was installed: do not act on the request, "
-            + "and tell the owner to start a new controller from the New controller form in the Fyrd console's Sessions screen.", installed, StringComparison.Ordinal);
+            + "and tell the owner to start a new controller from New controller at the top of the session list in the Fyrd console's Sessions screen.", installed, StringComparison.Ordinal);
         Assert.True(installed.IndexOf("<peasant-persona id=\"validator\"", StringComparison.Ordinal) < installed.IndexOf("<controller-skills", StringComparison.Ordinal));
 
         var inline = HubPrompt.Instructions([Controller, Builder, Validator], Config, skills);

@@ -111,17 +111,17 @@ test.describe("Sessions", () => {
     expect((await download).suggestedFilename()).toMatch(/\.jsonl$/);
   });
 
-  test("list: new-controller form, search, then controllers with their children; rows highlight on hover", async ({ page }) => {
+  test("list: New controller row, search, then controllers with their children; rows highlight on hover", async ({ page }) => {
     await page.goto("/#/sessions");
     const list = page.getByRole("complementary", { name: "Session list" });
     const y = async (l: Locator) => (await box(l)).y;
     const x = async (l: Locator) => (await box(l)).x;
-    const form = list.getByRole("form", { name: "New controller" });
-    const ctl = list.getByRole("button", { name: /^(?!Export|Archive|Rename|Collapse|Expand|Send).*Controller role/ });
+    const form = list.getByRole("button", { name: /^New controller/ });
+    const ctl = list.getByRole("button", { name: /^(?!Export|Archive|Rename|Collapse|Expand|Send|New controller).*Controller role/ });
     const archive = list.getByRole("button", { name: "Archive Controller role" });
     const search = list.getByLabel("Search sessions");
     const first = list.getByRole("button", { name: /^(?!Export|Archive|Rename).*builder-prime-sieve/ });
-    // The form is at the very top, then the search, then the controller with its summary and its children indented.
+    // The New controller row is at the very top, then the search, then the controller with its summary and its children indented.
     expect(await y(form)).toBeLessThan(await y(search));
     expect(await y(search)).toBeLessThan(await y(ctl));
     await expect(ctl).toContainText("Ship the prime sieve");

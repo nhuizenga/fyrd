@@ -59,7 +59,7 @@ internal static partial class HubEndpoints
             });
         }));
 
-        // The New controller form: launches a controller in the background (the CLI takes up to minutes) and answers at
+        // The console's New controller view: launches a controller in the background (the CLI takes up to minutes) and answers at
         // once. The launch shows in /state's launches until a poll lists the new session. Launches run concurrently.
         group.MapPost("/controllers", (LaunchBody? body, HubState state, ControllerManager controllers) => Cloud(() =>
         {

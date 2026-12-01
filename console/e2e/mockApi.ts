@@ -93,6 +93,8 @@ export interface MockOptions {
   pending?: { id: string; text: string; source: string; sessionId: string; at: string }[];
   /** Refuse `POST /api/hub/controllers` with this 409 detail (the session cap). */
   launchRefused?: string;
+  /** A launched controller's session is listed at once (the launch's next poll found it). */
+  launchListsSession?: boolean;
   /** Controller launches the state lists from the start. */
   launches?: ControllerLaunch[];
   /** Session rows to serve instead of the defaults. */
@@ -160,7 +162,14 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
         pendingId: `launch_${(state.launches?.length ?? 0) + 1}`, name: "controller-2612011500",
         summary: body.instructions.split("\n")[0], model: body.model, startedAt: new Date().toISOString(), sessionId: null, error: null,
       };
-      state.launches = [...(state.launches ?? []), launch];
+      if (opts.launchListsSession) {
+        state.sessions = [...state.sessions, session({
+          id: "session_launched", title: launch.name, role: "controller", status: "running", parentId: null, summary: launch.summary,
+          tags: ["fyrd-hub", "fyrd-role-controller"], lastActivity: new Date().toISOString(),
+        })];
+      } else {
+        state.launches = [...(state.launches ?? []), launch];
+      }
       return route.fulfill({ status: 202, json: { pendingId: launch.pendingId, name: launch.name } });
     }
     const dismiss = /^\/api\/hub\/controllers\/launches\/([^/]+)\/dismiss$/.exec(path);
