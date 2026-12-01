@@ -31,7 +31,13 @@ public interface IOwnerMessages
 /// </summary>
 public sealed record CreateOptions(string? Model = null, string? Name = null, string? PermissionMode = null);
 
-public sealed class OwnerMessageException(string message) : Exception(message);
+public class OwnerMessageException(string message) : Exception(message);
+
+/// <summary>
+/// A send that ran out of time after the CLI started: it may already have queued the turn, so the message may have been
+/// delivered. Callers that undo a send on failure must not treat this as "not delivered".
+/// </summary>
+public sealed class OwnerMessageTimeoutException(string message) : OwnerMessageException(message);
 
 /// <summary>
 /// Queues the turn with the owner's signed-in <c>claude</c> CLI (<c>claude -p --cloud &lt;id&gt;</c>, message on stdin),
@@ -45,7 +51,7 @@ public sealed partial class ClaudeCliOwnerMessages : IOwnerMessages
     // Delivery is at-least-once: on a timeout the CLI may already have queued the turn, yet callers (HubRunner hashes,
     // CostGuard notice markers) only record success after SendAsync returns, so they retry and can
     // post the same message twice. Accepted: a duplicate prompt or notice is harmless next to a lost one.
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(60);
+    public static readonly TimeSpan DefaultSendTimeout = TimeSpan.FromSeconds(60);
 
     [GeneratedRegex("^session_[A-Za-z0-9]+$")]
     private static partial Regex SessionIdPattern();
@@ -85,7 +91,7 @@ public sealed partial class ClaudeCliOwnerMessages : IOwnerMessages
     public async Task SendAsync(string sessionId, string text, CancellationToken ct = default)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(Timeout);
+        cts.CancelAfter(_sendTimeout);
         var p = Start(Args(sessionId), workingDirectory: null);
         using (p)
         {
@@ -110,7 +116,7 @@ public sealed partial class ClaudeCliOwnerMessages : IOwnerMessages
                 // Observe the read tasks so they cannot fault unobserved after the kill.
                 try { await Task.WhenAll(stdout, stderr).WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
                 if (ct.IsCancellationRequested) throw;
-                throw new OwnerMessageException("claude timed out; the message may still have been delivered.");
+                throw new OwnerMessageTimeoutException("claude timed out; the message may still have been delivered.");
             }
             CheckResult(p.ExitCode, await stdout, await stderr);
         }
@@ -165,14 +171,17 @@ public sealed partial class ClaudeCliOwnerMessages : IOwnerMessages
 
     private readonly ITerminalRunner _terminal;
     private readonly TimeSpan _createTimeout;
+    private readonly TimeSpan _sendTimeout;
 
     public ClaudeCliOwnerMessages() : this(TerminalRunners.ForThisPlatform()) { }
 
     /// <param name="createTimeout">How long a create may take (<see cref="DefaultCreateTimeout"/> when null).</param>
-    public ClaudeCliOwnerMessages(ITerminalRunner terminal, TimeSpan? createTimeout = null)
+    /// <param name="sendTimeout">How long a send may take (<see cref="DefaultSendTimeout"/> when null).</param>
+    public ClaudeCliOwnerMessages(ITerminalRunner terminal, TimeSpan? createTimeout = null, TimeSpan? sendTimeout = null)
     {
         _terminal = terminal;
         _createTimeout = createTimeout ?? DefaultCreateTimeout;
+        _sendTimeout = sendTimeout ?? DefaultSendTimeout;
     }
 
     /// <summary>

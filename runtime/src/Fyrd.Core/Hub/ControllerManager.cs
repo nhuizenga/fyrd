@@ -33,7 +33,8 @@ public sealed class HubConfigException(string message) : InvalidOperationExcepti
 /// <item><c>claude -p --cloud &lt;id&gt;</c> sends <see cref="BuildOpeningPrompt"/>: the controller persona, settings,
 /// worker personas, skills and memory, then the owner's instructions. Only then is the entry marked delivered.</item>
 /// </list>
-/// A send that fails archives the new session (best effort) so no half-made controller keeps running.
+/// A send that fails archives the new session (best effort) so no half-made controller keeps running; a send that timed
+/// out (<see cref="OwnerMessageTimeoutException"/>) may have been delivered, so that session is kept, as delivered.
 /// </summary>
 public sealed partial class ControllerManager
 {
@@ -193,6 +194,17 @@ public sealed partial class ControllerManager
         {
             // Fyrd's own text, but the session only honours it as the owner's turn, which the CLI sends.
             await _owner.SendAsync(id!, prompt, CancellationToken.None);
+        }
+        catch (OwnerMessageTimeoutException)
+        {
+            // The CLI may already have queued the turn: the controller may be working (and making children), so it is
+            // kept, registered and treated as delivered. The row stays until the owner dismisses it.
+            _registry.Upsert(entry with { Delivered = true });
+            return launch with
+            {
+                Error = $"The controller session was created ({id}), but sending its instructions timed out. " +
+                        "The opening message may still have been delivered; open the session to check.",
+            };
         }
         catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
         {

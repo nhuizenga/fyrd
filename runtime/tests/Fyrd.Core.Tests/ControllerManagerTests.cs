@@ -132,6 +132,27 @@ public sealed class ControllerManagerTests : IDisposable
     }
 
     [Fact]
+    public async Task Launch_SendTimesOut_KeepsSessionAndEntryAndWarnsItMayHaveBeenDelivered()
+    {
+        var m = Make();
+        _owner.OnCreate = _ =>
+        {
+            _owner.ThrowOnNextCall(new OwnerMessageTimeoutException("claude timed out; the message may still have been delivered."));
+            return Task.CompletedTask;
+        };
+
+        var done = await m.LaunchAsync(Pending(), "x", default);
+
+        Assert.Empty(_cloud.Archived);
+        Assert.True(_registry.Contains(Ctl));
+        Assert.True(_registry.Get(Ctl)!.Delivered);
+        Assert.Equal(Ctl, done.SessionId);
+        Assert.Contains("The opening message may still have been delivered; open the session to check", done.Error);
+        Assert.Equal(done, Assert.Single(m.Launches));
+        Assert.True(m.Dismiss(done.PendingId));
+    }
+
+    [Fact]
     public async Task Launch_CreateFails_RecordsErrorAndWritesNothing()
     {
         _owner.FailCreate = new OwnerMessageException("claude didn't create a session: nope");

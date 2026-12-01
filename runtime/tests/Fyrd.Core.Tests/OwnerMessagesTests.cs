@@ -102,6 +102,19 @@ public class OwnerMessagesTests
         }
     }
 
+    [Fact]
+    public async Task SendAsync_TimesOut_ThrowsTimeoutExceptionSayingItMayHaveBeenDelivered()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        await WithFakeClaude("cat >/dev/null\nsleep 30\n", async _ =>
+        {
+            var cli = new ClaudeCliOwnerMessages(TerminalRunners.ForThisPlatform(), sendTimeout: TimeSpan.FromMilliseconds(500));
+            var e = await Assert.ThrowsAsync<OwnerMessageTimeoutException>(() => cli.SendAsync("session_abc", "hi"));
+            Assert.Contains("may still have been delivered", e.Message);
+            Assert.IsAssignableFrom<OwnerMessageException>(e);
+        });
+    }
+
     // ---- Creating a session ----
 
     /// <summary>What <c>claude --cloud "controller"</c> printed on the owner's Windows machine (CLI 2.1.326).</summary>
