@@ -78,12 +78,14 @@ builder.Services.AddSingleton(sp => new SessionSkills(sp.GetRequiredService<Fyrd
         ?? DefaultDir("skills"))));
 builder.Services.AddSingleton<HubMemory>();
 builder.Services.AddSingleton<PendingMemory>();
+builder.Services.AddSingleton<ControllerRegistry>();
 builder.Services.AddSingleton<ControllerManager>();
 builder.Services.AddSingleton<HubState>();
 builder.Services.AddSingleton<NotificationDismissals>();
 builder.Services.AddSingleton<SessionPullRequests>();
 builder.Services.AddSingleton<CostLedger>();
 builder.Services.AddSingleton<CostGuard>();
+builder.Services.AddSingleton<SwarmCascade>();
 builder.Services.AddSingleton<HubRunner>();
 builder.Services.AddSingleton<SessionProgress>();
 builder.Services.AddSingleton<SummaryLog>(sp => new SummaryLog(sp.GetRequiredService<FyrdPaths>()));

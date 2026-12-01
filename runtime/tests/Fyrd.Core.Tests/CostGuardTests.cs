@@ -17,7 +17,7 @@ public sealed class CostGuardTests : IDisposable
     private readonly FakeOwnerMessages _owner = new();
     private readonly FixedTime _time = new(DateTimeOffset.Parse("2026-11-01T12:00:00Z"));
     private readonly ConfigStore _config;
-    private readonly ControllerManager _controller;
+    private readonly ControllerRegistry _registry;
     private readonly CostLedger _ledger;
     private readonly CostGuard _guard;
 
@@ -27,9 +27,9 @@ public sealed class CostGuardTests : IDisposable
         PersonaSeedFile.Write(_seeds, "controller", "Controller", "claude-opus-5-5", true, "Control.");
         _config = new ConfigStore(_home.Paths);
         _config.Save(new FyrdConfig(EnvironmentId: "env_abc123", TimeZone: "UTC"));
-        _controller = new ControllerManager(_cloud, _owner, new HubPersonas(_home.Paths, _seeds), new HubMemory(_home.Paths), _config, _home.Paths);
+        _registry = new ControllerRegistry(_home.Paths);
         _ledger = new CostLedger(_home.Paths, _config, _time);
-        _guard = new CostGuard(_ledger, _config, _cloud, _owner, _controller);
+        _guard = new CostGuard(_ledger, _config, _cloud, _owner, _registry);
     }
 
     public void Dispose()
@@ -38,12 +38,12 @@ public sealed class CostGuardTests : IDisposable
         if (Directory.Exists(_seeds)) Directory.Delete(_seeds, true);
     }
 
-    private async Task CreateController()
+    /// <summary>Registers <paramref name="id"/> as a controller Fyrd launched.</summary>
+    private Task CreateController(string id = Ctl)
     {
-        _cloud.SetSession(FakeCloudSessions.Session(Ctl));
-        _owner.CreatedIds.Enqueue(Ctl);
-        await _controller.CreateAsync(default);
-        _owner.Sent.Clear();
+        _cloud.SetSession(FakeCloudSessions.Session(id));
+        _registry.Upsert(new ControllerEntry(id, "controller-" + id, "", _time.GetUtcNow()));
+        return Task.CompletedTask;
     }
 
     private void Spend(string id, decimal cost, string uuid = "")
@@ -54,11 +54,16 @@ public sealed class CostGuardTests : IDisposable
 
     private sealed record Ran(IReadOnlyDictionary<string, HubCostView> Views, HubBudgetView Budget, string? Error);
 
-    private async Task<Ran> Run(bool controllerLive = true, params string[] ids)
+    /// <summary>One pass over <paramref name="ids"/>, each a child of <see cref="Ctl"/> (but Ctl itself); Ctl is read as
+    /// live when <paramref name="controllerLive"/>.</summary>
+    private Task<Ran> Run(bool controllerLive = true, params string[] ids) =>
+        RunWith(ids.Select(i => (i, i, i == Ctl ? null : (string?)Ctl)).ToList(),
+            controllerLive ? new HashSet<string> { Ctl } : new HashSet<string>());
+
+    private async Task<Ran> RunWith(IReadOnlyList<(string Id, string Title, string? ParentId)> live, IReadOnlySet<string> liveControllers)
     {
-        var live = ids.Select(i => (i, i)).ToList();
-        var pass = _guard.Build(ids);
-        var error = await _guard.EnforceAsync(live, pass, controllerLive, default);
+        var pass = _guard.Build(live.Select(l => l.Id).ToList());
+        var error = await _guard.EnforceAsync(live, pass, liveControllers, default);
         return new Ran(pass.Views, pass.Budget, error);
     }
 
@@ -307,6 +312,88 @@ public sealed class CostGuardTests : IDisposable
         Assert.Null(pass.Views[Peasant].Blocked);
         Assert.Null(_ledger.NotifiedAtLimit(Peasant));
         Assert.Equal("2026-11-02", pass.Budget.Date);
+    }
+
+    [Fact]
+    public async Task Build_EveryLaunchedController_Exempt()
+    {
+        await CreateController("session_c1");
+        await CreateController("session_c2");
+        Spend("session_c1", 80);
+        Spend("session_c2", 80);
+        var pass = _guard.Build(["session_c1", "session_c2"]);
+        Assert.True(pass.Views["session_c1"].Exempt);
+        Assert.True(pass.Views["session_c2"].Exempt);
+        Assert.Null(pass.Views["session_c2"].Blocked);
+    }
+
+    [Fact]
+    public void Build_TagOnlyController_NotExempt()
+    {
+        _registry.Upsert(new ControllerEntry("session_t", "t", "", _time.GetUtcNow(), Launched: false));
+        Spend("session_t", 80);
+        var v = _guard.Build(["session_t"]).Views["session_t"];
+        Assert.False(v.Exempt);
+        Assert.Equal("session", v.Blocked);
+    }
+
+    [Fact]
+    public async Task Enforce_SessionOverLimit_TellsItsOwnController()
+    {
+        await CreateController("session_p");
+        await CreateController("session_q");
+        Spend(Peasant, 60);
+        await RunWith([(Peasant, "builder-1", "session_p"), ("session_p", "c", null), ("session_q", "c2", null)],
+            new HashSet<string> { "session_p", "session_q" });
+        var sent = Assert.Single(_owner.Sent);
+        Assert.Equal("session_p", sent.SessionId);
+        Assert.StartsWith("Fyrd budget: session builder-1 (session_p1)", sent.Text);
+        Assert.Equal(50m, _ledger.NotifiedAtLimit(Peasant));
+    }
+
+    [Fact]
+    public async Task Enforce_ParentNotReadThisPass_WaitsForNextPass()
+    {
+        await CreateController("session_p");
+        Spend(Peasant, 60);
+        await RunWith([(Peasant, "b", "session_p")], new HashSet<string>());
+        Assert.Equal([Peasant], _cloud.Interrupted);
+        Assert.Empty(_owner.Sent);
+        Assert.Null(_ledger.NotifiedAtLimit(Peasant));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("session_unknown")]
+    public async Task Enforce_NoParent_MarksNotifiedWithoutSending(string? parent)
+    {
+        await CreateController("session_p");
+        Spend(Peasant, 60);
+        await RunWith([(Peasant, "b", parent)], new HashSet<string> { "session_p" });
+        Assert.Equal([Peasant], _cloud.Interrupted);
+        Assert.Empty(_owner.Sent);
+        Assert.Equal(50m, _ledger.NotifiedAtLimit(Peasant));
+    }
+
+    [Fact]
+    public async Task Enforce_FyrdBlocked_TellsEveryLiveControllerOnce()
+    {
+        await CreateController("session_p");
+        await CreateController("session_q");
+        _registry.Upsert(new ControllerEntry("session_t", "t", "", _time.GetUtcNow(), Launched: false));
+        Limits(fyrd: 100);
+        Spend(Peasant, 120);
+        IReadOnlyList<(string, string, string?)> live =
+            [(Peasant, "b", "session_p"), ("session_p", "c", null), ("session_q", "c2", null), ("session_t", "t", null)];
+        var controllers = new HashSet<string> { "session_p", "session_q", "session_t" };
+        _ledger.SetNotified(Peasant, 50m);
+        _ledger.SetInterrupted(Peasant, 50m);
+
+        await RunWith(live, controllers);
+        await RunWith(live, controllers);
+
+        Assert.Equal(["session_p", "session_q"], _owner.Sent.Select(m => m.SessionId).Order());
+        Assert.All(_owner.Sent, m => Assert.Contains("the fyrd reached its 100.00 USD daily limit", m.Text));
     }
 
     [Fact]

@@ -18,12 +18,26 @@ public interface IOwnerMessages
     /// <summary>
     /// Creates a new cloud session as the owner from <paramref name="workingDirectory"/>. <paramref name="description"/>
     /// becomes its title and its first turn; send the real opening message with <see cref="SendAsync"/> afterwards.
-    /// Returns the new session's <c>session_…</c> id.
+    /// Returns the new session's <c>session_…</c> id. <paramref name="options"/> adds the CLI's model, name and
+    /// permission-mode flags.
     /// </summary>
-    Task<string> CreateAsync(string description, string workingDirectory, CancellationToken ct = default);
+    Task<string> CreateAsync(string description, string workingDirectory, CreateOptions? options = null,
+        CancellationToken ct = default);
 }
 
-public sealed class OwnerMessageException(string message) : Exception(message);
+/// <summary>
+/// Flags for <c>claude --cloud</c> on create: <c>--model</c>, <c>--name</c> (the session's title) and
+/// <c>--permission-mode</c>. Each is added only when set.
+/// </summary>
+public sealed record CreateOptions(string? Model = null, string? Name = null, string? PermissionMode = null);
+
+public class OwnerMessageException(string message) : Exception(message);
+
+/// <summary>
+/// A send that ran out of time after the CLI started: it may already have queued the turn, so the message may have been
+/// delivered. Callers that undo a send on failure must not treat this as "not delivered".
+/// </summary>
+public sealed class OwnerMessageTimeoutException(string message) : OwnerMessageException(message);
 
 /// <summary>
 /// Queues the turn with the owner's signed-in <c>claude</c> CLI (<c>claude -p --cloud &lt;id&gt;</c>, message on stdin),
@@ -37,7 +51,7 @@ public sealed partial class ClaudeCliOwnerMessages : IOwnerMessages
     // Delivery is at-least-once: on a timeout the CLI may already have queued the turn, yet callers (HubRunner hashes,
     // CostGuard notice markers) only record success after SendAsync returns, so they retry and can
     // post the same message twice. Accepted: a duplicate prompt or notice is harmless next to a lost one.
-    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(60);
+    public static readonly TimeSpan DefaultSendTimeout = TimeSpan.FromSeconds(60);
 
     [GeneratedRegex("^session_[A-Za-z0-9]+$")]
     private static partial Regex SessionIdPattern();
@@ -77,7 +91,7 @@ public sealed partial class ClaudeCliOwnerMessages : IOwnerMessages
     public async Task SendAsync(string sessionId, string text, CancellationToken ct = default)
     {
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        cts.CancelAfter(Timeout);
+        cts.CancelAfter(_sendTimeout);
         var p = Start(Args(sessionId), workingDirectory: null);
         using (p)
         {
@@ -102,7 +116,7 @@ public sealed partial class ClaudeCliOwnerMessages : IOwnerMessages
                 // Observe the read tasks so they cannot fault unobserved after the kill.
                 try { await Task.WhenAll(stdout, stderr).WaitAsync(TimeSpan.FromSeconds(2)); } catch { }
                 if (ct.IsCancellationRequested) throw;
-                throw new OwnerMessageException("claude timed out; the message may still have been delivered.");
+                throw new OwnerMessageTimeoutException("claude timed out; the message may still have been delivered.");
             }
             CheckResult(p.ExitCode, await stdout, await stderr);
         }
@@ -157,14 +171,17 @@ public sealed partial class ClaudeCliOwnerMessages : IOwnerMessages
 
     private readonly ITerminalRunner _terminal;
     private readonly TimeSpan _createTimeout;
+    private readonly TimeSpan _sendTimeout;
 
     public ClaudeCliOwnerMessages() : this(TerminalRunners.ForThisPlatform()) { }
 
     /// <param name="createTimeout">How long a create may take (<see cref="DefaultCreateTimeout"/> when null).</param>
-    public ClaudeCliOwnerMessages(ITerminalRunner terminal, TimeSpan? createTimeout = null)
+    /// <param name="sendTimeout">How long a send may take (<see cref="DefaultSendTimeout"/> when null).</param>
+    public ClaudeCliOwnerMessages(ITerminalRunner terminal, TimeSpan? createTimeout = null, TimeSpan? sendTimeout = null)
     {
         _terminal = terminal;
         _createTimeout = createTimeout ?? DefaultCreateTimeout;
+        _sendTimeout = sendTimeout ?? DefaultSendTimeout;
     }
 
     /// <summary>
@@ -172,13 +189,36 @@ public sealed partial class ClaudeCliOwnerMessages : IOwnerMessages
     /// an interactive terminal (with <c>-p</c>, or without a terminal, <c>--cloud</c> only messages an existing session),
     /// so it runs in a pseudo terminal. The description becomes the session's title and its first turn.
     /// </summary>
-    public static IReadOnlyList<string> CreateCommand(string description)
+    public static IReadOnlyList<string> CreateCommand(string description, CreateOptions? options = null)
     {
         var d = (description ?? "").Trim();
         if (d.Length == 0 || d.StartsWith('-') || !d.All(c => char.IsLetterOrDigit(c) || c is ' ' or '-' or '_'))
             throw new ArgumentException("Not a usable session description.", nameof(description));
-        return ["claude", "--cloud", d];
+        List<string> args = ["claude", "--cloud", d];
+        if (options is null) return args;
+        if (options.Model is { } model)
+        {
+            if (!FlagValuePattern().IsMatch(model)) throw new ArgumentException("Not a usable model.", nameof(options));
+            args.AddRange(["--model", model]);
+        }
+        if (options.Name is { } name)
+        {
+            if (!FlagValuePattern().IsMatch(name)) throw new ArgumentException("Not a usable session name.", nameof(options));
+            args.AddRange(["--name", name]);
+        }
+        if (options.PermissionMode is { } mode)
+        {
+            if (!PermissionModes.Contains(mode)) throw new ArgumentException("Not a permission mode.", nameof(options));
+            args.AddRange(["--permission-mode", mode]);
+        }
+        return args;
     }
+
+    // A model or name: no leading dash (it would be read as a flag) and nothing a shell or terminal would act on.
+    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._\[\]-]*$")]
+    private static partial Regex FlagValuePattern();
+
+    private static readonly HashSet<string> PermissionModes = ["auto", "default", "acceptEdits", "plan"];
 
     /// <summary>Terminal output as plain lines: escape sequences removed, carriage returns treated as line breaks.</summary>
     public static IReadOnlyList<string> PlainLines(string output) =>
@@ -246,7 +286,7 @@ public sealed partial class ClaudeCliOwnerMessages : IOwnerMessages
 
     private static OwnerMessageException Mismatch(string a, string b) =>
         new($"claude printed two different session ids ({a} and {b}), so Fyrd can't tell which one it created. Find the " +
-            "new \"Controller\" session on claude.ai/code, archive it, and create the Controller again.");
+            "new controller-… session on claude.ai/code, archive it, and send the new controller again.");
 
     /// <summary>
     /// The reason the CLI is waiting for an answer nobody will give (it runs in a hidden terminal), or null. Fyrd types
@@ -258,11 +298,11 @@ public sealed partial class ClaudeCliOwnerMessages : IOwnerMessages
         if (text.Contains("trust this folder", StringComparison.OrdinalIgnoreCase) ||
             text.Contains("Quick safety check", StringComparison.OrdinalIgnoreCase))
             return $"claude asked whether to trust the folder it runs in ({workingDirectory}). Open a terminal there, run " +
-                   "`claude`, choose \"Yes, I trust this folder\", then type /exit, and create the Controller again.";
+                   "`claude`, choose \"Yes, I trust this folder\", then type /exit, and send the new controller again.";
         if (text.Contains("Choose the text style", StringComparison.OrdinalIgnoreCase) ||
             text.Contains("Select login method", StringComparison.OrdinalIgnoreCase))
             return "claude is asking first-run setup questions. Run `claude` once in a terminal, finish its setup, then " +
-                   "type /exit and create the Controller again.";
+                   "type /exit and send the new controller again.";
         return null;
     }
 
@@ -271,9 +311,10 @@ public sealed partial class ClaudeCliOwnerMessages : IOwnerMessages
     /// <paramref name="workingDirectory"/> (a folder that is not a git repository, so nothing is copied into the session),
     /// and returns its id from what the CLI prints. Throws with the CLI's own words when it prints no id.
     /// </summary>
-    public async Task<string> CreateAsync(string description, string workingDirectory, CancellationToken ct = default)
+    public async Task<string> CreateAsync(string description, string workingDirectory, CreateOptions? options = null,
+        CancellationToken ct = default)
     {
-        var command = CreateCommand(description);
+        var command = CreateCommand(description, options);
         Directory.CreateDirectory(workingDirectory);
         var run = await _terminal.RunAsync(command, workingDirectory,
             output => CreateFinished(output) || FindBlockingPrompt(output, workingDirectory) is not null,

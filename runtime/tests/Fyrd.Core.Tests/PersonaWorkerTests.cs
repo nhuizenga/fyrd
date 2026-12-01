@@ -59,6 +59,9 @@ public sealed class PersonaWorkerTests : IDisposable
         Assert.Contains("fyrd-workers-running", d, StringComparison.Ordinal);
         Assert.DoesNotContain("subagent_type: \"fork\"", d, StringComparison.Ordinal);
         Assert.DoesNotContain("# Workers", d, StringComparison.Ordinal);
+        // It may brief subagents of its own type for planning or triage, never a worker persona.
+        Assert.Contains("controller-type subagents", d, StringComparison.Ordinal);
+        Assert.Contains("never run a worker persona in your own session", d, StringComparison.Ordinal);
     }
 
     [Fact]

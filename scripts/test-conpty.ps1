@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-Runs Fyrd's Windows pseudo console (ConPTY) tests, which drive the Controller create path with a fake claude.cmd.
+Runs Fyrd's Windows pseudo console (ConPTY) tests, which drive the controller launch path with a fake claude.cmd.
 
 .DESCRIPTION
-Fyrd creates the Controller by running `claude --cloud controller` in a hidden pseudo console. Those tests only run on
-Windows (elsewhere they return at once), so run this once on Windows before relying on Create Controller. It creates no
+Fyrd launches each controller by running `claude --cloud controller` in a hidden pseudo console. Those tests only run on
+Windows (elsewhere they return at once), so run this once on Windows before relying on the console's New controller form. It creates no
 cloud session: the tests put a fake claude.cmd first on PATH.
 
 .EXAMPLE

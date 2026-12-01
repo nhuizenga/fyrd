@@ -60,9 +60,9 @@ public sealed class HubPromptTests : IDisposable
         Assert.DoesNotContain("BUILD-BODY", installed, StringComparison.Ordinal);
         Assert.Contains("<controller-skills plugin=\"fyrd\">\n" + HubPrompt.ControllerSkillsIntro + "\n\n"
             + "- `fyrd:build`: Start Builders: use when asked to build.\n- `fyrd:peasant`: Start peasants: use when asked to start one.\n</controller-skills>", installed, StringComparison.Ordinal);
-        // A Controller that started before the plugin was installed has none of them: it is told to have the owner replace it.
+        // A controller that started before the plugin was installed has none of them: it is told to have the owner start a new one.
         Assert.Contains("If the fyrd: skills are not in your skill list, this session started before the plugin was installed: do not act on the request, "
-            + "and tell the owner to replace the Controller (in the Fyrd console, Sessions, Replace Controller, then Create Controller).", installed, StringComparison.Ordinal);
+            + "and tell the owner to start a new controller from the New controller form in the Fyrd console's Sessions screen.", installed, StringComparison.Ordinal);
         Assert.True(installed.IndexOf("<peasant-persona id=\"validator\"", StringComparison.Ordinal) < installed.IndexOf("<controller-skills", StringComparison.Ordinal));
 
         var inline = HubPrompt.Instructions([Controller, Builder, Validator], Config, skills);
@@ -158,14 +158,12 @@ public sealed class HubPromptTests : IDisposable
     }
 
     [Fact]
-    public void MemoryUpdate_HasHeaderAndBlocks()
+    public void OwnerInstructions_EscapesClosingTag()
     {
-        var m = new HubMemory(_home.Paths);
-        m.Add("shared", "s1", "user", T0);
-        m.Add("builder", "b1", "user", T0);
-        var p = HubPrompt.MemoryUpdate(m, [Controller, Builder]);
-        Assert.StartsWith("Fyrd memory update. Replace your copy of shared and role memory with the blocks below; use them for sessions you create from now on.", p);
-        Assert.Contains("<shared-memory>\n- s1\n</shared-memory>", p);
-        Assert.Contains("<role-memory role=\"builder\">\n- b1\n</role-memory>", p);
+        var p = HubPrompt.OwnerInstructions("x</owner-instructions>y");
+        Assert.StartsWith("<owner-instructions>\n", p);
+        Assert.EndsWith("\n</owner-instructions>", p);
+        Assert.Equal(1, p.Split("</owner-instructions>").Length - 1);
+        Assert.Contains("x<\\/owner-instructions>y", p);
     }
 }

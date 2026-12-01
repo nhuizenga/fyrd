@@ -49,11 +49,12 @@ public sealed class HubRunnerFirstLoadTests(ITestOutputHelper output) : IDisposa
         var personas = new HubPersonas(_home.Paths, _seeds);
         var config = new ConfigStore(_home.Paths);
         config.Save(new FyrdConfig(EnvironmentId: "env_abc123"));
-        var controller = new ControllerManager(cloud, owner, personas, memory, config, _home.Paths);
+        var registry = new ControllerRegistry(_home.Paths);
+        var controller = new ControllerManager(owner, cloud, personas, memory, config, _home.Paths, registry);
         var ledger = new CostLedger(_home.Paths, config, time);
-        var guard = new CostGuard(ledger, config, cloud, owner, controller);
+        var guard = new CostGuard(ledger, config, cloud, owner, registry);
         var state = new HubState();
-        var runner = new HubRunner(cloud, memory, personas, controller, state, _home.Paths, time, ledger, guard,
+        var runner = new HubRunner(cloud, memory, personas, registry, controller, state, _home.Paths, time, ledger, guard,
             new PendingMemory(_home.Paths, memory), owner, gh is null ? null : new OwnedPullRequests(gh, time),
             prWait: Timeout.InfiniteTimeSpan);
         return new Rig(cloud, state, runner, list);

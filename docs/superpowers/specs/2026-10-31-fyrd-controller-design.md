@@ -46,6 +46,8 @@ Anything else: the Controller interprets it as best it can and asks the owner wh
 
 ## 6. Sessions
 
+Superseded by `2026-12-01-controller-swarms-design.md`: many controllers, each owning its own sessions, replace the single Controller described here.
+
 ### Roles
 
 Controller, Researcher, Builder (the owner prefers "builder" to "implementer"), Reviewer, Validator, Monitor. Lead is listed but deferred. Research-lead is dropped from this design.

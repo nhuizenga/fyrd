@@ -54,7 +54,7 @@ it("lists the skills and shows inline mode with the plugin script for the config
 it("says where to paste when no environment is set", async () => {
   vi.mocked(api.getSessionSkillSetup).mockResolvedValue(setup({ environmentId: null }));
   await renderCard();
-  expect(screen.getByText(/Fyrd has no environment set \(Settings, Environment\), so sessions start in the Controller's environment/)).toBeInTheDocument();
+  expect(screen.getByText(/Fyrd has no environment set \(Settings, Environment\), so sessions start in their controller's environment/)).toBeInTheDocument();
 });
 
 it("copies the script, and says so in a live region that is always there", async () => {
@@ -94,7 +94,7 @@ it("confirming switches to installed; the block is the same for any skills, so t
   expect(status).toHaveTextContent("New sessions load the default skills on demand from the fyrd plugin.");
   expect(confirmButton()).toBeDisabled();
   expect(screen.getByRole("button", { name: "Stop using the script" })).toBeInTheDocument();
-  expect(screen.getByText(/"Stop using the script" puts the whole text back into the instructions of the sessions the Controller creates after it has taken its new instructions, which it gets the next time it is idle\. Remove the block from the environment yourself, after that\./)).toBeInTheDocument();
+  expect(screen.getByText(/"Stop using the script" puts the whole text back into the instructions of the sessions created by controllers launched after the change. Remove the block from the environment yourself, after that\./)).toBeInTheDocument();
 });
 
 it("a refused confirmation shows the error and stays inline", async () => {
@@ -217,10 +217,10 @@ it("a skill with a newer default shows a chip; a seeded skill can be reset, one 
   expect(await screen.findByDisplayValue(/Event rules\./)).toBeInTheDocument();
 });
 
-it("says that a change reaches sessions only after the Controller has taken its new instructions", async () => {
+it("says that a change reaches only sessions created by controllers launched after it", async () => {
   await renderCard();
   await userEvent.click(screen.getByRole("button", { name: /^stacked-pull-requests/ }));
-  expect(screen.getByText("Changes apply to sessions the Controller creates after it has taken its new instructions, which it gets the next time it is idle.")).toBeInTheDocument();
+  expect(screen.getByText("Changes apply to sessions created by controllers launched after the change.")).toBeInTheDocument();
 });
 
 it("the name of a skill with a newer default reads as two words", async () => {

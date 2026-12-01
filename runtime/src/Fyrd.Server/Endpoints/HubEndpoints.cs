@@ -8,13 +8,12 @@ using Microsoft.Extensions.Options;
 
 namespace Fyrd.Server.Endpoints;
 
-/// <summary>The console's hub API: state, Controller, hub-session actions, question answers, personas and hub memory.</summary>
+/// <summary>The console's hub API: state, controller launches, hub-session actions, question answers, personas and hub memory.</summary>
 internal static partial class HubEndpoints
 {
     private const int MaxText = 20_000;
     private const string ResumeText = "Continue where you left off.";
     private const int MaxTitle = 200;
-    private const string NoController = "No Controller yet. Create one from the Sessions screen.";
     private const string NotPending = "This question is no longer waiting for an answer.";
     private const string SessionBlocked = "This session reached its daily spend limit.";
     private const string FyrdBlocked = "Fyrd reached its daily spend limit.";
@@ -29,20 +28,14 @@ internal static partial class HubEndpoints
     private sealed record PersonaModelBody(string? Model);
     private sealed record PrBody(string? Url, bool? Force = null);
     private sealed record AnswerBody(string? Choice, string? Text, string[]? FileIds = null);
+    private sealed record LaunchBody(string? Model, string? Instructions);
 
     public static IEndpointRouteBuilder MapHub(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/hub");
 
-        group.MapGet("/state", (HubState state, ControllerManager controller, PendingMemory pending, SessionProgress progress, GitHubSignIn gitHub, StackMergeJobs stackMerges) => ApiErrors.Run(() =>
+        group.MapGet("/state", (HubState state, ControllerManager controllers, PendingMemory pending, SessionProgress progress, GitHubSignIn gitHub, StackMergeJobs stackMerges) => ApiErrors.Run(() =>
         {
-            // A Controller the last poll listed as live (a stored id archived elsewhere is a dead link), or one created
-            // after the last poll, which no poll has had the chance to list yet.
-            var stored = controller.CurrentId;
-            var id = stored is not null
-                     && (state.Sessions.Any(s => s.Id == stored)
-                         || (controller.CreatedAt is { } createdAt && (state.LastPollAt is not { } polled || polled < createdAt)))
-                ? stored : null;
             return Results.Ok(new
             {
                 sessions = state.Sessions,
@@ -61,32 +54,34 @@ internal static partial class HubEndpoints
                 pendingMemory = pending.Count,
                 // Each session's current live-only progress line (a tool in use, the reply so far), for sessions nobody has open.
                 progress = progress.Snapshot(),
-                controller = id is null ? null : new { sessionId = id, url = "https://claude.ai/code/" + id },
+                // Controller launches no poll has listed yet: starting…, or failed until the owner dismisses them.
+                launches = controllers.Launches,
             });
         }));
 
-        group.MapPost("/controller", (ControllerManager controller, CancellationToken ct) =>
-            Cloud(async () => await controller.FindAsync(ct) is { } info
-                ? Results.Ok(info)
-                : Results.Problem(NoController, statusCode: StatusCodes.Status404NotFound)));
-
-        // Fyrd creates the Controller through the owner's claude CLI, so it is the owner's session and its opening prompt is
-        // the owner's turn. Not tied to the request: a closed tab must not kill the CLI half way through creating it.
-        group.MapPost("/controller/create", (ControllerManager controller, HubState state) =>
-            Cloud(async () =>
+        // The New controller form: launches a controller in the background (the CLI takes up to minutes) and answers at
+        // once. The launch shows in /state's launches until a poll lists the new session. Launches run concurrently.
+        group.MapPost("/controllers", (LaunchBody? body, HubState state, ControllerManager controllers) => Cloud(() =>
+        {
+            if (string.IsNullOrWhiteSpace(body?.Model)) return Task.FromResult(Bad("Body { model, instructions } is required."));
+            if (string.IsNullOrWhiteSpace(body.Instructions)) return Task.FromResult(Bad("Instructions are required."));
+            try
             {
-                var info = await controller.CreateAsync(CancellationToken.None);
-                state.RequestPoll();
-                return Results.Ok(info);
-            }));
-
-        group.MapPost("/controller/retire", (ControllerManager controller, CancellationToken ct) =>
-            Cloud(async () =>
+                var launch = controllers.Start(new LaunchRequest(body.Model, body.Instructions),
+                    state.Sessions.Select(s => s.Id).ToHashSet(StringComparer.Ordinal));
+                return Task.FromResult(Results.Accepted(value: new { pendingId = launch.PendingId, name = launch.Name }));
+            }
+            catch (ArgumentException e)
             {
-                await controller.RetireAsync(ct);
-                return Results.NoContent();
-            }));
+                return Task.FromResult(Bad(e.Message.Split(" (Parameter", 2)[0]));
+            }
+        }));
 
+        // The console's dismiss on a failed launch row.
+        group.MapPost("/controllers/launches/{pendingId}/dismiss", (string pendingId, ControllerManager controllers) =>
+            controllers.Dismiss(pendingId)
+                ? Results.NoContent()
+                : Results.Problem("No such finished launch.", statusCode: StatusCodes.Status404NotFound));
 
         // Live transcript: relays the cloud session's own event stream as Server-Sent Events of TranscriptItems.
         group.MapGet("/sessions/{id}/stream", async (string id, HttpContext http, HubState state, ICloudSessions cloud,
@@ -104,9 +99,8 @@ internal static partial class HubEndpoints
         // Raw event export: every saved event as JSONL (header line, one raw event per line, trailer line).
         group.MapGet("/sessions/{id}/export", (string id, HubState state, ICloudSessions cloud, TimeProvider time,
             ILoggerFactory logs, CancellationToken ct) =>
-            InHub(id, state, () => Cloud(async () =>
+            InHub(id, state, (view, _) => Cloud(async () =>
             {
-                var view = state.Sessions.First(s => s.Id == id);
                 var now = time.GetUtcNow();
                 // Everything that can fail early (session lookup, first page) runs before any byte is written,
                 // so it comes back as an ordinary problem response.
@@ -205,25 +199,34 @@ internal static partial class HubEndpoints
                 return Results.NoContent();
             })));
 
-        // The console's trash button: archives the session; the next poll drops it from the list.
+        // The console's trash button: archives the session; the next poll drops it from the list. A controller takes its
+        // swarm with it: every session the last poll listed as its child, at once rather than on the next pass. A child
+        // that fails (or is already gone) is left to the poll's cascade.
         group.MapPost("/sessions/{id}/archive", (string id, HubState state, ICloudSessions cloud, CancellationToken ct) =>
-            InHub(id, state, () => Cloud(async () =>
+            InHub(id, state, (session, sessions) => Cloud(async () =>
             {
                 await cloud.ArchiveAsync(id, ct);
+                if (session.Role == "controller")
+                    foreach (var child in sessions.Where(s => s.ParentId == id && s.Id != id))
+                    {
+                        try { await cloud.ArchiveAsync(child.Id, ct); }
+                        catch (Exception e) when (e is CloudSessionApiException or HttpRequestException
+                                                      or TaskCanceledException { InnerException: TimeoutException }) { }
+                    }
                 state.RequestPoll();
                 return Results.NoContent();
             })));
 
         // The console's pencil button: renames the session on claude.ai; the next poll shows the new title.
         group.MapPost("/sessions/{id}/rename", (string id, RenameBody? body, HubState state, ICloudSessions cloud, CancellationToken ct) =>
-            InHub(id, state, () => Cloud(async () =>
+            InHub(id, state, (session, _) => Cloud(async () =>
             {
                 var title = body?.Title?.Trim();
                 if (string.IsNullOrEmpty(title))
                     return Results.Problem("Title is required.", statusCode: StatusCodes.Status400BadRequest);
                 if (title.Length > MaxTitle)
                     return Results.Problem($"Title is at most {MaxTitle} characters.", statusCode: StatusCodes.Status400BadRequest);
-                if (state.Sessions.First(s => s.Id == id).Role == "controller")
+                if (session.Role == "controller")
                     return Results.Problem("The Controller can't be renamed.", statusCode: StatusCodes.Status409Conflict);
                 await cloud.RenameAsync(id, title, ct);
                 state.RequestPoll();
@@ -232,10 +235,10 @@ internal static partial class HubEndpoints
 
         // Pull requests the session opened: live status from GitHub, and the owner's ready / merge buttons.
         group.MapGet("/sessions/{id}/pull-requests", (string id, HubState state, IGitHub github, CancellationToken ct) =>
-            InHub(id, state, async () =>
+            InHub(id, state, async (session, _) =>
             {
                 if (!github.Configured) return NotConfigured();
-                var urls = state.Sessions.First(s => s.Id == id).PullRequests;
+                var urls = session.PullRequests;
                 var all = await Task.WhenAll(urls.Select(async url =>
                 {
                     try { return await github.GetAsync(url, ct); }
@@ -259,11 +262,11 @@ internal static partial class HubEndpoints
 
         // Merges a whole chain of stacked PRs, top down, waiting for checks between steps (a background job).
         group.MapPost("/sessions/{id}/pull-requests/merge-stack", (string id, PrBody? body, HubState state, IGitHub github, StackMergeJobs jobs, CancellationToken ct) =>
-            InHub(id, state, async () =>
+            InHub(id, state, async (session, _) =>
             {
                 if (!github.Configured) return NotConfigured();
                 var url = RequestedUrl(body);
-                var own = state.Sessions.First(s => s.Id == id).PullRequests;
+                var own = session.PullRequests;
                 if (!PullRequestUrl.IsValid(url) || !own.Contains(url!))
                     return Bad("That is not one of this session's pull requests.");
                 var (owner, repo, _) = PullRequestUrl.Parse(url!);
@@ -682,11 +685,11 @@ internal static partial class HubEndpoints
     /// <summary>Runs a PR action on one of this session's own pull requests, with its freshly read status.</summary>
     private static Task<IResult> PrAction(string id, PrBody? body, HubState state, IGitHub github, OwnedPullRequests owned, CancellationToken ct,
         Func<string, PullRequestStatus, Task<IResult>> action) =>
-        InHub(id, state, async () =>
+        InHub(id, state, async (session, _) =>
         {
             if (!github.Configured) return NotConfigured();
             var url = RequestedUrl(body);
-            if (!PullRequestUrl.IsValid(url) || !state.Sessions.First(s => s.Id == id).PullRequests.Contains(url!))
+            if (!PullRequestUrl.IsValid(url) || !session.PullRequests.Contains(url!))
                 return Bad("That is not one of this session's pull requests.");
             try
             {
@@ -719,7 +722,7 @@ internal static partial class HubEndpoints
 
     /// <summary>The session's PRs as the last poll listed them, with the freshly read one in place of its listed copy.</summary>
     private static IEnumerable<PullRequestStatus> StackedStatuses(HubState state, string id, PullRequestStatus current) =>
-        state.Sessions.First(s => s.Id == id).PullRequests
+        (state.Sessions.FirstOrDefault(s => s.Id == id)?.PullRequests ?? [])
             .Select(u => u == current.Url ? current : state.PullRequests.GetValueOrDefault(u))
             .OfType<PullRequestStatus>();
 
@@ -730,12 +733,23 @@ internal static partial class HubEndpoints
 
     /// <summary>Only sessions the last hub poll saw may be driven from the console.</summary>
     private static Task<IResult> InHub(string id, HubState state, Func<Task<IResult>> action) =>
-        state.Sessions.Any(s => s.Id == id)
-            ? action()
-            : Task.FromResult(Results.Problem($"Session '{id}' is not a hub session.", statusCode: StatusCodes.Status404NotFound));
+        InHub(id, state, (_, _) => action());
 
-    /// <summary>Runs a cloud call; auth and API failures become 502, a missing hub setting becomes 400, a Controller create
-    /// already running becomes 409.</summary>
+    /// <summary>
+    /// <see cref="InHub(string, HubState, Func{Task{IResult}})"/> that hands the action the session and the listing it was
+    /// found in: one snapshot, so a poll publishing in between can't make the action miss the session it was checked for.
+    /// </summary>
+    private static Task<IResult> InHub(string id, HubState state,
+        Func<HubSessionView, IReadOnlyList<HubSessionView>, Task<IResult>> action)
+    {
+        var sessions = state.Sessions;
+        return sessions.FirstOrDefault(s => s.Id == id) is { } session
+            ? action(session, sessions)
+            : Task.FromResult(Results.Problem($"Session '{id}' is not a hub session.", statusCode: StatusCodes.Status404NotFound));
+    }
+
+    /// <summary>Runs a cloud call; auth and API failures become 502, a missing hub setting becomes 400, a controller launch
+    /// past <c>session_cap</c> becomes 409.</summary>
     private static Task<IResult> Cloud(Func<Task<IResult>> action) => ApiErrors.RunAsync(async () =>
     {
         try
@@ -758,7 +772,7 @@ internal static partial class HubEndpoints
         {
             return Results.Problem(e.Message, statusCode: StatusCodes.Status400BadRequest);
         }
-        catch (ControllerBusyException e)
+        catch (SessionCapException e)
         {
             return Results.Problem(e.Message, statusCode: StatusCodes.Status409Conflict);
         }

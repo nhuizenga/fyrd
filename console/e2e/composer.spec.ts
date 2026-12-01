@@ -65,7 +65,7 @@ test("attached files upload at once and go with the message", async ({ page }) =
   await expect(page.getByRole("list", { name: "Attached files" }).getByText("notes.txt")).toBeVisible();
   await expect.poll(() => sent).toContainEqual({ url: "/api/hub/uploads", body: { name: "notes.txt" } });
   await page.getByLabel("Message this session").fill("see attached");
-  await page.getByRole("button", { name: "Send" }).click();
+  await page.getByRole("button", { name: "Send", exact: true }).click();
   await expect.poll(() => sent).toContainEqual({ url: "/api/hub/sessions/session_b1/message", body: { text: "see attached", fileIds: ["file_1"] } });
   await expect(page.getByRole("list", { name: "Attached files" })).toHaveCount(0);
 });

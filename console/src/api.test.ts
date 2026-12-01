@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import { addBudget, createController, openController, retireController, updateConfig } from "./api";
+import { addBudget, dismissLaunch, getHubState, launchController, updateConfig } from "./api";
 import { config } from "./test/fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -20,26 +20,31 @@ it("updateConfig merges a partial over the loaded config and PUTs the full objec
   expect(saved.sessionCap).toBe(7);
 });
 
-it("createController posts to create; retireController posts to retire", async () => {
-  const fetchMock = vi.fn(async (path: string, _init?: RequestInit) =>
-    path.endsWith("/retire")
-      ? new Response(null, { status: 204 })
-      : new Response(JSON.stringify({ sessionId: "session_a", url: "https://claude.ai/code/session_a" }), { status: 200 }));
+it("launchController posts model and instructions to /api/hub/controllers", async () => {
+  const fetchMock = vi.fn(async (_path: string, _init?: RequestInit) =>
+    new Response(JSON.stringify({ pendingId: "launch_a", name: "controller-2612011430" }), { status: 202 }));
   vi.stubGlobal("fetch", fetchMock);
 
-  expect((await createController()).sessionId).toBe("session_a");
-  expect(await retireController()).toBeUndefined();
-
-  expect(fetchMock.mock.calls[0][0]).toBe("/api/hub/controller/create");
+  expect(await launchController("claude-opus-5-5", "Rework session mgmt")).toEqual({ pendingId: "launch_a", name: "controller-2612011430" });
+  expect(fetchMock.mock.calls[0][0]).toBe("/api/hub/controllers");
   expect(fetchMock.mock.calls[0][1]?.method).toBe("POST");
-  expect(fetchMock.mock.calls[1][0]).toBe("/api/hub/controller/retire");
-  expect(fetchMock.mock.calls[1][1]?.method).toBe("POST");
+  expect(JSON.parse(fetchMock.mock.calls[0][1]?.body as string)).toEqual({ model: "claude-opus-5-5", instructions: "Rework session mgmt" });
+});
+
+it("dismissLaunch posts to the launch's dismiss route", async () => {
+  const fetchMock = vi.fn(async (_path: string, _init?: RequestInit) => new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", fetchMock);
+  expect(await dismissLaunch("launch_a")).toBeUndefined();
+  expect(fetchMock.mock.calls[0][0]).toBe("/api/hub/controllers/launches/launch_a/dismiss");
+  expect(fetchMock.mock.calls[0][1]?.method).toBe("POST");
 });
 
 it("errors carry the server detail and HTTP status", async () => {
   vi.stubGlobal("fetch", vi.fn(async () =>
-    new Response(JSON.stringify({ detail: "No Controller yet." }), { status: 404 })));
-  await expect(openController()).rejects.toMatchObject({ message: "No Controller yet.", status: 404 });
+    new Response(JSON.stringify({ detail: "3/3 sessions live" }), { status: 409 })));
+  await expect(launchController("claude-opus-5-5", "x")).rejects.toMatchObject({ message: "3/3 sessions live", status: 409 });
+  vi.stubGlobal("fetch", vi.fn(async () => new Response("oops", { status: 500 })));
+  await expect(getHubState()).rejects.toMatchObject({ message: "500", status: 500 });
 });
 
 it("addBudget posts the amount to the session's budget endpoint", async () => {

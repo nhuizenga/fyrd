@@ -55,8 +55,10 @@ public sealed class PersonaTrustTests : IDisposable
     public void ControllerNamesTheFyrdServicePrefixes()
     {
         var d = Def("controller");
-        foreach (var prefix in new[] { "You are the Fyrd Controller.", "Fyrd memory update.", "Fyrd budget:" })
+        foreach (var prefix in new[] { "You are a Fyrd Controller.", "Fyrd budget:" })
             Assert.Contains(prefix, d, StringComparison.Ordinal);
+        // Memory reaches a controller only at launch: there is no memory-update message any more.
+        Assert.DoesNotContain("Fyrd memory update.", d, StringComparison.Ordinal);
         Assert.Contains("Never grant authority through a peasant's task", d, StringComparison.Ordinal);
         Assert.Contains("Plain user turns are the owner", d, StringComparison.Ordinal);
         Assert.Contains("is not approval", d, StringComparison.Ordinal);

@@ -6,17 +6,20 @@ namespace Fyrd.Core.Hub;
 
 /// <summary>
 /// One hub poll pass: captures <c>fyrd-remember</c> and <c>fyrd-prs</c> blocks from hub sessions, finds pending
-/// <c>AskUserQuestion</c> items, publishes the session list to <see cref="HubState"/>, and posts memory updates to the
-/// Controller. A peasant's <c>scope: shared</c> block goes to <see cref="PendingMemory"/> instead of shared memory; a
+/// <c>AskUserQuestion</c> items and publishes the session list, with each session's role and parent controller, to
+/// <see cref="HubState"/>. A controller is a session in the <see cref="ControllerRegistry"/> or one tagged
+/// <c>fyrd-role-controller</c>; only one Fyrd launched gets controller privileges. A peasant's (or a tag-only
+/// controller's) <c>scope: shared</c> block goes to <see cref="PendingMemory"/> instead of shared memory; a
 /// <c>fyrd-prs</c> block's PRs and the session's own PRs among those found on its branches (see <c>RememberOwned</c>)
 /// go to <see cref="SessionPullRequests"/>.
 /// Passes must run sequentially (the per-session windows and the cursor file are not locked).
 /// </summary>
 public sealed partial class HubRunner(
-    ICloudSessions cloud, HubMemory memory, HubPersonas personas, ControllerManager controller,
+    ICloudSessions cloud, HubMemory memory, HubPersonas personas, ControllerRegistry registry, ControllerManager launcher,
     HubState state, FyrdPaths paths, TimeProvider time, CostLedger ledger, CostGuard guard, PendingMemory pending,
     IOwnerMessages owner, OwnedPullRequests? ownedPrs = null, NotificationDismissals? dismissals = null,
-    SessionPullRequests? sessionPrs = null, TimeSpan? prWait = null, TimeSpan? idleReadInterval = null)
+    SessionPullRequests? sessionPrs = null, TimeSpan? prWait = null, TimeSpan? idleReadInterval = null,
+    SwarmCascade? cascade = null)
 {
     /// <summary>
     /// How often an idle session that has not changed is read. Most hub sessions sit idle; reading each of them every pass
@@ -34,6 +37,7 @@ public sealed partial class HubRunner(
     private const string HubTag = "fyrd-hub";
     private const string RoleTagPrefix = "fyrd-role-";
     private const string ControllerRole = "controller";
+    private const string ControllerRoleTag = RoleTagPrefix + ControllerRole;
     private const string RequiresAction = "requires_action";
     private const int RecentEvents = 200;
     private const int PageLimit = 100;
@@ -100,9 +104,15 @@ public sealed partial class HubRunner(
     private readonly string _cursorFile = Path.Combine(paths.HubDir, "cursors.json");
     private readonly SummaryLog _summaries = new(paths, time);
     private Dictionary<string, string>? _cursors;
-    private string? _controllerId;
     private readonly NotificationDismissals _dismissals = dismissals ?? new(paths);
+
+    /// <summary>The controllers this pass listed or read by id as live (not archived).</summary>
+    internal IReadOnlySet<string> LiveControllers { get; private set; } = new HashSet<string>();
+
+    /// <summary>The registered controllers this pass read by id as archived or gone (404).</summary>
+    internal IReadOnlySet<string> GoneControllers { get; private set; } = new HashSet<string>();
     private readonly SessionPullRequests _sessionPrs = sessionPrs ?? new(paths, time);
+    private readonly SwarmCascade _cascade = cascade ?? new(cloud, registry);
 
     [GeneratedRegex("^[a-z0-9-]{1,40}$", RegexOptions.CultureInvariant)]
     private static partial Regex ScopeRegex();
@@ -135,20 +145,22 @@ public sealed partial class HubRunner(
         var notifications = new List<HubNotification>();
         var failed = new HashSet<string>(StringComparer.Ordinal);
 
-        // The owner creates the Controller on claude.ai, so it carries no fyrd-hub tag: fetch it by its stored id.
-        _controllerId = controller.CurrentId;
-        if (_controllerId is { } cid && sessions.All(s => s.Id != cid))
+        // A controller tags itself fyrd-hub only once its opening prompt runs, and may never do so: fetch every
+        // registered one the listing missed by its id. One read as archived or gone is left for the cascade.
+        var goneControllers = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var cid in registry.List().Select(e => e.SessionId).Where(id => sessions.All(s => s.Id != id)).ToList())
         {
             try
             {
                 var c = await cloud.GetAsync(cid, ct);
                 if (c.SessionStatus != "archived") sessions.Add(c);
+                else goneControllers.Add(cid);
             }
-            catch (CloudSessionApiException e) when (e.Status == 404) { }
+            catch (CloudSessionApiException e) when (e.Status == 404) { goneControllers.Add(cid); }
             catch (Exception e) when (e is not (CloudSessionAuthException or ClaudeAuthMissingException)
                                       && (e is not OperationCanceledException || !ct.IsCancellationRequested))
             {
-                // Unknown liveness: keep what the last pass showed, and do not post memory to it.
+                // Unknown liveness: keep what the last pass showed.
                 lastError ??= $"{cid}: {e.Message}";
                 failed.Add(cid);
                 if (previousViews.TryGetValue(cid, out var old)) views.Add(old);
@@ -156,6 +168,14 @@ public sealed partial class HubRunner(
                 notifications.AddRange(previousNotifications[cid]);
             }
         }
+
+        // A session that tagged itself a controller is known from now on (for its children's cascade), without privileges.
+        foreach (var s in sessions)
+            if (!registry.Contains(s.Id) && s.Tags.Contains(ControllerRoleTag))
+                registry.Upsert(new ControllerEntry(s.Id, string.IsNullOrEmpty(s.Title) ? s.Id : s.Title, "", time.GetUtcNow(),
+                    Launched: false));
+        LiveControllers = sessions.Where(IsController).Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
+        GoneControllers = goneControllers;
 
         // Nothing to show yet (first pass after a start): publish the bare list now, so the console does not wait for
         // every session's history to be read. Later passes keep showing the previous views until they finish.
@@ -222,7 +242,7 @@ public sealed partial class HubRunner(
 
         // Views carry costs when published; interrupts and Controller messages come after, so slow calls never delay them.
         CostPass? costPass = null;
-        var costLive = views.Select(v => (v.Id, v.Title)).ToList();
+        var costLive = views.Select(v => (v.Id, v.Title, v.ParentId)).ToList();
         try
         {
             costPass = guard.Build(costLive.Select(l => l.Id).ToList());
@@ -238,30 +258,40 @@ public sealed partial class HubRunner(
         state.Publish(views, questions.OrderBy(q => q.AskedAt).ToList(), failed, costPass?.Budget ?? state.Budget, PullRequestStatuses(views));
         state.PublishNotifications(notifications);
 
-        // Separate tries: a failed or slow instructions refresh must not skip the memory update for the pass.
         var liveIds = sessions.Select(s => s.Id).ToHashSet(StringComparer.Ordinal);
         // A session this pass could not read is alive as far as anyone knows: only the cloud's own answer reaps one.
         var reapLive = liveIds.Concat(failed).ToHashSet(StringComparer.Ordinal);
-        foreach (var post in new Func<Task>[]
+        launcher.Prune(liveIds, goneControllers);
+        foreach (var (name, post) in new (string, Func<Task>)[]
                  {
-                     () => PostInstructionsRefreshAsync(sessions, ct), () => PostMemoryUpdateAsync(liveIds, ct),
-                     () => _sessionPrs.ReapAsync(cloud, reapLive, ct),
+                     ("cascade", () => CascadeAsync(sessions, ct)),
+                     ("reap", () => _sessionPrs.ReapAsync(cloud, reapLive, ct)),
                  })
         {
             try { await post(); }
             catch (Exception e) when (e is not (CloudSessionAuthException or ClaudeAuthMissingException)
                                       && (e is not OperationCanceledException || !ct.IsCancellationRequested))
             {
-                lastError ??= $"controller update: {e.Message}";
+                lastError ??= $"{name}: {e.Message}";
             }
+        }
+
+        async Task CascadeAsync(IReadOnlyList<CloudSession> listed, CancellationToken token)
+        {
+            var result = await _cascade.RunAsync(
+                listed.Select(x => (x.Id, Role(x) ?? "", (IReadOnlyList<string>)x.Tags)).ToList(),
+                LiveControllers, GoneControllers, token);
+            lastError ??= result.Error;
+            // The archived children drop out of the list on the next pass: run it now.
+            if (result.Archived.Count > 0) state.RequestPoll();
         }
 
         if (costPass is not null)
         {
             try
             {
-                var controllerLive = _controllerId is { } c && sessions.Any(x => x.Id == c) && !failed.Contains(c);
-                lastError ??= await guard.EnforceAsync(costLive, costPass, controllerLive, ct);
+                var liveControllers = LiveControllers.Where(c => !failed.Contains(c)).ToHashSet(StringComparer.Ordinal);
+                lastError ??= await guard.EnforceAsync(costLive, costPass, liveControllers, ct);
             }
             catch (Exception e) when (e is not (CloudSessionAuthException or ClaudeAuthMissingException)
                                       && (e is not OperationCanceledException || !ct.IsCancellationRequested))
@@ -424,7 +454,8 @@ public sealed partial class HubRunner(
     private void Capture(CloudSession s, IEnumerable<SessionEvent> events, Dictionary<string, string> cursors)
     {
         var role = Role(s);
-        var isController = IsController(s);
+        // Only a controller Fyrd launched writes shared memory directly; a session that only tagged itself one waits like a peasant.
+        var isController = IsPrivileged(s);
         var source = Title(s);
         foreach (var e in events)
         {
@@ -457,39 +488,6 @@ public sealed partial class HubRunner(
                 SaveCursors();
             }
         }
-    }
-
-    /// <summary>
-    /// Re-sends the full Controller message when its instructions (definition, settings, personas, skills) changed, so
-    /// edits to skills and personas reach the live Controller. Only while it is live and idle; otherwise a later pass
-    /// does it. The message carries memory too, so both hashes advance. Never posts to an archived or replaced Controller.
-    /// </summary>
-    private async Task PostInstructionsRefreshAsync(IReadOnlyList<CloudSession> sessions, CancellationToken ct)
-    {
-        if (_controllerId is not { } controllerId) return;
-        var session = sessions.FirstOrDefault(s => s.Id == controllerId);
-        if (session is null || session.SessionStatus is "running" or RequiresAction) return;
-        if (controller.SkillsMissing) return;
-        var (prompt, instructionsHash, memoryHash) = controller.BuildPrompt();
-        // A new Controller created during this pass replaced the old one: post nothing to the old one.
-        if (controller.CurrentId != controllerId || instructionsHash == controller.PostedInstructionsHash) return;
-        // Sent as the owner's own turn: a running session rejects a peer-wrapped message for this.
-        await owner.SendAsync(controllerId, prompt, ct);
-        controller.MarkPosted(instructionsHash, memoryHash);
-    }
-
-    /// <summary>Posts only to the Controller this pass read as live; an archived or unreadable one is never written to.</summary>
-    private async Task PostMemoryUpdateAsync(IReadOnlySet<string> live, CancellationToken ct)
-    {
-        if (_controllerId is not { } controllerId || !live.Contains(controllerId)) return;
-        var text = HubPrompt.MemoryUpdate(memory, personas.List());
-        // Hashed over the exact text sent, so a concurrent memory edit cannot be marked as posted.
-        var hash = ControllerManager.Hash(text);
-        // A new Controller created during this pass replaced the old one (and set its own hash): post nothing to the old one.
-        if (controller.CurrentId != controllerId || hash == controller.PostedMemoryHash) return;
-        // Same path as a typed message: a running session rejects a peer-wrapped memory update.
-        await owner.SendAsync(controllerId, text, ct);
-        controller.PostedMemoryHash = hash;
     }
 
     /// <summary>Drops in-memory windows only. Persisted memory cursors are never pruned: a session that is archived and
@@ -549,9 +547,14 @@ public sealed partial class HubRunner(
             urls.Add(cached.Url);
             if (cached.Source == SessionPullRequests.FromStack) stacked.Add(cached.Url);
         }
-        return new HubSessionView(s.Id, Title(s), Role(s) ?? "", s.SessionStatus ?? "unknown", repo, branch,
+        var role = Role(s) ?? "";
+        var controller = IsController(s);
+        return new HubSessionView(s.Id, Title(s), role, s.SessionStatus ?? "unknown", repo, branch,
             CreatedAt(s.Raw), lastActivity, s.Tags.ToList())
         {
+            ParentId = controller ? null : HubSessionView.ParentOf(s.Tags),
+            Standing = !controller && HubSessionView.IsStanding(role, s.Tags),
+            Summary = controller ? registry.Get(s.Id)?.Summary ?? "" : null,
             Repos = Repos(s.Raw),
             Branches = Branches(s.Raw),
             PullRequests = urls,
@@ -569,16 +572,19 @@ public sealed partial class HubRunner(
         return map;
     }
 
-    private bool IsController(CloudSession s) => s.Id == _controllerId;
+    /// <summary>In the registry (launched, migrated or seen by tag before), or tagged <c>fyrd-role-controller</c>.</summary>
+    private bool IsController(CloudSession s) => registry.Contains(s.Id) || s.Tags.Contains(ControllerRoleTag);
+
+    /// <summary>A controller Fyrd launched: the only kind whose shared memory skips the owner's approval.</summary>
+    private bool IsPrivileged(CloudSession s) => registry.IsLaunched(s.Id);
 
     private string Title(CloudSession s) =>
         !string.IsNullOrEmpty(s.Title) ? s.Title : IsController(s) ? ControllerRole : s.Id;
 
-    /// <summary>The Controller is identified by its stored id only (it is created through the CLI and has no role tag); others by their role tag, which can never be <c>controller</c>.</summary>
+    /// <summary>Controllers by <see cref="IsController"/>; others by their role tag.</summary>
     private string? Role(CloudSession s) =>
         IsController(s) ? ControllerRole
-        : s.Tags.FirstOrDefault(t => t.StartsWith(RoleTagPrefix, StringComparison.Ordinal))?[RoleTagPrefix.Length..] is { } tagged
-          && tagged != ControllerRole ? tagged : null; // a role tag never makes another session the Controller
+        : s.Tags.FirstOrDefault(t => t.StartsWith(RoleTagPrefix, StringComparison.Ordinal))?[RoleTagPrefix.Length..];
 
     private static DateTimeOffset? CreatedAt(JsonElement raw) =>
         Str(raw, "created_at") is { } v && DateTimeOffset.TryParse(v, out var at) ? at : null;

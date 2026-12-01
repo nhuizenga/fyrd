@@ -3,13 +3,9 @@ import { Alert, Button, Chip, ProgressBar, SearchField, Text, TextField } from "
 import TrashIcon from "@servicetitan/anvil2/assets/icons/material/round/delete_outline.svg?react";
 import EditIcon from "@servicetitan/anvil2/assets/icons/material/round/edit.svg?react";
 import DownloadIcon from "@servicetitan/anvil2/assets/icons/material/round/download.svg?react";
-import OpenIcon from "@servicetitan/anvil2/assets/icons/material/round/open_in_new.svg?react";
 import RobotIcon from "@servicetitan/anvil2/assets/icons/material/round/smart_toy.svg?react";
-import ReplaceIcon from "@servicetitan/anvil2/assets/icons/material/round/swap_horiz.svg?react";
-import UpIcon from "@servicetitan/anvil2/assets/icons/material/round/keyboard_arrow_up.svg?react";
-import DownIcon from "@servicetitan/anvil2/assets/icons/material/round/keyboard_arrow_down.svg?react";
-import DragIcon from "@servicetitan/anvil2/assets/icons/material/round/drag_indicator.svg?react";
 import * as api from "../api";
+import NewControllerForm, { type Launched } from "../components/NewControllerForm";
 import ColumnDivider from "../components/ColumnDivider";
 import AddRepo from "../components/AddRepo";
 import ScrollIntoView from "../components/ScrollIntoView";
@@ -22,11 +18,12 @@ import PrStatusIcon from "../components/PrStatusIcon";
 import Composer, { DRAFT_KEY, readStored, writeStored } from "../components/Composer";
 import Thread from "../components/Thread";
 import StatusIcon from "../components/StatusIcon";
-import type { HubCostView, HubSessionView, PullRequestStatus } from "../types";
+import type { ControllerLaunch, HubCostView, HubSessionView, PullRequestStatus } from "../types";
 import { lastSession, navigate, rememberSession, replaceRoute } from "../route";
 import { fullTime, relativeTime } from "../time";
 import { useTranscript } from "../useTranscript";
-import { EMPTY_ORDER, dropGroup, dropSession, groupSessions, moveGroupBy, moveSessionBy, orderOf, personaLabel, type SessionOrder } from "../sessionOrder";
+import { buildSwarms, isController } from "../swarms";
+import { MODEL_OPTIONS } from "../models";
 import type { ScreenProps } from "./ScreenProps";
 
 const COMPOSER_KEY = "fyrd.composerHeight";
@@ -39,7 +36,9 @@ const ATTRS_KEY = "fyrd.attrsWidth";
 const SIDE_MIN = 200;
 const SIDE_MAX = 560;
 const SIDE_DEFAULT = 280;
-const COLLAPSED_KEY = "fyrd.collapsedPersonas";
+/** Collapsed controller ids, plus "standing" and "unassigned" for those groups. */
+const COLLAPSED_KEY = "fyrd.swarms.collapsed";
+const PAUSED_TEXT = "Sending is paused until midnight except for controllers";
 
 const readCollapsed = (): string[] => {
   try {
@@ -73,7 +72,7 @@ function CostBlock({ cost, raises }: { cost: HubCostView | null | undefined; rai
         {raises}
       </div>
       <Text size="small" subdued>
-        {cost.exempt ? "Controller · limit not enforced" : `${pct(cost.ratio)}% of ${usd(cost.limitUsd)} limit today`}
+        {cost.exempt ? "This controller has no spend limit" : `${pct(cost.ratio)}% of ${usd(cost.limitUsd)} limit today`}
       </Text>
     </>
   );
@@ -107,9 +106,7 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
   const resizeList = (w: number) => { setListWidth(w); writeStored(LIST_KEY, String(w)); };
   const resizeAttrs = (w: number) => { setAttrsWidth(w); writeStored(ATTRS_KEY, String(w)); };
   const [error, setError] = useState<string | null>(null);
-  const [createWarning, setCreateWarning] = useState<string | null>(null);
   const [pausedIds, setPausedIds] = useState<string[]>([]);
-  const [confirmReplace, setConfirmReplace] = useState(false);
   const [prStatuses, setPrStatuses] = useState<PullRequestStatus[]>([]);
   const nudgesInFlight = useRef(new Set<string>());
   const [prNotices, setPrNotices] = useState<Record<string, string | null>>({});
@@ -123,23 +120,24 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
   const [raising, setRaising] = useState(false);
   // A raise's response, shown until the poll catches up (the server only requests a poll, so the next state can be stale).
   const [raised, setRaised] = useState<{ id: string; from: number; view: HubCostView } | null>(null);
-  const [creating, setCreating] = useState(false);
-  const [order, setOrder] = useState<SessionOrder>(EMPTY_ORDER);
   const [collapsed, setCollapsed] = useState<string[]>(readCollapsed);
-  const [dragging, setDragging] = useState<{ kind: "session" | "group"; id: string } | null>(null);
-  useEffect(() => {
-    void (async () => {
-      try {
-        const o = await api.getSessionOrder();
-        if (o) setOrder({ sessions: o.sessions ?? [], groups: o.groups ?? [] });
-      } catch { /* the default order is fine */ }
-    })();
-  }, []);
-  const toggleGroup = (persona: string) => setCollapsed((c) => {
-    const next = c.includes(persona) ? c.filter((p) => p !== persona) : [...c, persona];
+  const toggleCollapsed = (id: string) => setCollapsed((c) => {
+    const next = c.includes(id) ? c.filter((p) => p !== id) : [...c, id];
     writeStored(COLLAPSED_KEY, JSON.stringify(next));
     return next;
   });
+  // The new-controller form defaults to the controller persona's model.
+  const [controllerModel, setControllerModel] = useState(MODEL_OPTIONS[0].id);
+  useEffect(() => {
+    void (async () => {
+      try {
+        const model = (await api.getPersonas())?.find((p) => p.id === "controller")?.model;
+        if (model) setControllerModel(model);
+      } catch { /* the first model is a fine default */ }
+    })();
+  }, []);
+  // Launches sent from this page, shown as starting… until the server's state lists them.
+  const [sentLaunches, setSentLaunches] = useState<ControllerLaunch[]>([]);
   const transcript = useTranscript(selectedId);
   // Optimistic messages show until the transcript has their echo: a newer user item (seq above the newest one loaded
   // at send time) with the same whitespace-normalised text, or, once the server has accepted the message, any such
@@ -164,29 +162,36 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
   const following = useRef(true);
   const autoTop = useRef(0);
 
-  const controllerId = state?.controller?.sessionId ?? null;
-  // The Controller is created through the owner's CLI, so it carries no Fyrd tags: identify it by id.
-  const isController = (s: HubSessionView) => s.id === controllerId;
   const all = state?.sessions ?? [];
-  const controller = all.find(isController) ?? null;
-  // Grouped by role, then by name (numeric-aware, so builder-2 comes before builder-10).
-  const byRoleThenName = (a: HubSessionView, b: HubSessionView) =>
-    a.role.localeCompare(b.role, undefined, { sensitivity: "base" }) ||
-    a.title.localeCompare(b.title, undefined, { numeric: true, sensitivity: "base" });
-  const others = all.filter((s) => !isController(s)).sort(byRoleThenName);
-  const q = search.trim().toLowerCase();
-  const sessions = q ? others.filter((s) => s.title.toLowerCase().includes(q)) : others;
-  const groups = groupSessions(sessions, order);
-  // Reordering works on what is shown, so it is off while a search hides sessions.
-  const canReorder = q === "";
-  const applyGroups = (next: typeof groups) => {
-    if (next === groups) return;
-    const saved = orderOf(next, order);
-    setOrder(saved);
-    void (async () => {
-      try { await api.saveSessionOrder(saved); } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
-    })();
+  // A session waits on the owner: a pending question, a plain-text question, or the cloud says it needs action.
+  const needsInput = (id: string) =>
+    (state?.questions ?? []).some((x) => x.sessionId === id)
+    || (state?.notifications ?? []).some((x) => x.sessionId === id)
+    || all.some((s) => s.id === id && s.status === "requires_action");
+  const serverLaunches = state?.launches ?? [];
+  // A launch sent from here shows at once; the server's copy takes over once a poll has it (or the session is listed).
+  useEffect(() => {
+    setSentLaunches((l) => l.filter((x) =>
+      !(state?.launches ?? []).some((s) => s.pendingId === x.pendingId) && !(state?.sessions ?? []).some((s) => s.title === x.name)));
+  }, [state?.launches, state?.sessions]);
+  const tree = buildSwarms(all, [...serverLaunches, ...sentLaunches.filter((x) => !serverLaunches.some((s) => s.pendingId === x.pendingId))], needsInput, search);
+  const q = search.trim();
+  const childCount = (controllerId: string) => all.filter((s) => s.parentId === controllerId && !isController(s)).length;
+  const onLaunched = (l: Launched) => {
+    setSentLaunches((x) => [...x, { ...l, startedAt: new Date().toISOString(), sessionId: null, error: null, done: false }]);
+    void onChanged();
   };
+  const dismissLaunch = (pendingId: string) =>
+    run(async () => {
+      try {
+        await api.dismissLaunch(pendingId);
+      } catch (e) {
+        // Already gone: the next state drops it anyway.
+        if ((e as { status?: number }).status !== 404) throw e;
+      }
+      setSentLaunches((x) => x.filter((l) => l.pendingId !== pendingId));
+      await onChanged();
+    });
   const selected = all.find((s) => s.id === selectedId) ?? null;
   const hasThread = selected !== null;
   // No token, or a bad one: there are no PR statuses or actions, only a note saying why.
@@ -308,38 +313,12 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
     else if (el.scrollTop < autoTop.current - 2) following.current = false;
   };
 
-  // Always ask the server: it checks the stored Controller is still live, so an archived id never becomes a dead link.
-  const openController = () =>
-    run(async () => {
-      try {
-        const info = await api.openController();
-        window.open(info.url, "_blank", "noopener");
-      } catch (e) {
-        // Gone since the last poll: refreshing brings back the Create Controller panel.
-        if ((e as { status?: number }).status !== 404) throw e;
-      }
-      await onChanged();
-    });
-
-  // Runs the owner's claude CLI on the server, which can take a while: the button stays busy until it returns.
-  const createController = () =>
-    run(async () => {
-      setCreating(true);
-      setCreateWarning(null);
-      try {
-        const info = await api.createController();
-        if (info.warning) setCreateWarning(info.warning);
-      } finally {
-        setCreating(false);
-      }
-      await onChanged();
-    });
-
+  // Archiving a controller takes its children with it (the server cascades).
   const archiveSession = (s: HubSessionView) =>
     run(async () => {
       setConfirmArchive(null);
       await api.archiveSession(s.id);
-      if (s.id === selectedId) navigate("sessions");
+      if (s.id === selectedId || (isController(s) && all.some((c) => c.id === selectedId && c.parentId === s.id))) navigate("sessions");
       await onChanged();
     });
 
@@ -366,7 +345,7 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
     }
   };
 
-  // A nudge is an ordinary owner message to the Controller or the owning Builder, so sessions read it as the owner's.
+  // A nudge is an ordinary owner message to the PR's controller or the owning Builder, so sessions read it as the owner's.
   const sendNudge = async (url: string, nudge: Nudge) => {
     if (!nudge.to) return;
     // One send at a time per PR and kind: a rapid double click must not message the session twice.
@@ -405,13 +384,6 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
     }
   };
   const pickNudge = (url: string, nudge: Nudge) => (nudge.confirm ? setConfirmNudge({ url, nudge }) : void sendNudge(url, nudge));
-
-  const replaceController = () =>
-    run(async () => {
-      setConfirmReplace(false);
-      await api.retireController();
-      await onChanged();
-    });
 
   const cost = selected && raised?.id === selected.id && selected.cost?.limitUsd === raised.from ? raised.view : selected?.cost;
   const blocked = cost?.blocked ?? null;
@@ -538,19 +510,34 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
 
   const workerCount = (s: HubSessionView) => Math.max(state?.progress?.[s.id]?.workers?.length ?? 0, s.workersRunning ? 1 : 0);
 
-  const row = (s: HubSessionView, actions?: ReactNode, drag?: { onDrop: () => void; onStart: () => void; onEnd: () => void }) => (
-    <li
-      key={s.id} className="session-item"
-      draggable={!!drag} data-session-id={s.id}
-      onDragStart={drag ? (e) => { e.dataTransfer.effectAllowed = "move"; drag.onStart(); } : undefined}
-      onDragEnd={drag?.onEnd}
-      onDragOver={drag ? (e) => { if (dragging?.kind === "session") e.preventDefault(); } : undefined}
-      onDrop={drag ? (e) => { e.preventDefault(); drag.onDrop(); } : undefined}
-    >
+  const needsInputMark = (
+    <span className="needs-input" role="img" aria-label="Needs your input" title="Waiting on you">❓</span>
+  );
+
+  /** A list row. A controller's row gets a chevron, its summary as a subtitle and, collapsed, its child count. */
+  const row = (s: HubSessionView, actions?: ReactNode, opts: {
+    chevron?: { open: boolean; onToggle: () => void; count: number }; subtitle?: string | null; marker?: boolean;
+  } = {}) => (
+    <li key={s.id} className={`session-item${opts.chevron ? " session-item-controller" : ""}`} data-session-id={s.id}>
+      {opts.chevron && (
+        <button
+          type="button" className="swarm-toggle" aria-expanded={opts.chevron.open}
+          aria-label={`${opts.chevron.open ? "Collapse" : "Expand"} ${s.title}`} onClick={opts.chevron.onToggle}
+        >
+          <span aria-hidden="true">{opts.chevron.open ? "▾" : "▸"}</span>
+        </button>
+      )}
       <button type="button" className="row-btn session-row" aria-current={s.id === selectedId} onClick={() => navigate("sessions", s.id)}>
         <StatusIcon status={s.status} />
         <span className="session-row-text">
-          <span className="session-row-title">{s.title}</span>
+          <span className="session-row-head">
+            <span className="session-row-title">{s.title}</span>
+            {opts.marker && needsInputMark}
+            {opts.chevron && !opts.chevron.open && opts.chevron.count > 0 && (
+              <span className="swarm-count" aria-label={`${opts.chevron.count} session${opts.chevron.count === 1 ? "" : "s"}`}>({opts.chevron.count})</span>
+            )}
+          </span>
+          {opts.subtitle && <span className="session-row-summary" title={opts.subtitle}>{opts.subtitle}</span>}
           {liveLine(s.id) && <span className="session-row-progress" title={liveLine(s.id) ?? undefined}>{liveLine(s.id)}</span>}
           {(s.repo || s.pullRequests.length > 0 || workerCount(s) > 0) && (
             <span className="session-row-chips">
@@ -571,6 +558,15 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
     </li>
   );
 
+  /** A child, standing or unassigned session's row: export, rename, archive. */
+  const sessionRow = (s: HubSessionView) => row(s, (
+    <>
+      {exportButton(s)}
+      <Button appearance="ghost" size="small" icon={EditIcon} aria-label={`Rename ${s.title}`} title="Rename session" onClick={() => setRenaming({ session: s, title: s.title })} />
+      <Button appearance="ghost" size="small" icon={TrashIcon} aria-label={`Archive ${s.title}`} title="Archive session" onClick={() => setConfirmArchive(s)} />
+    </>
+  ), { marker: needsInput(s.id) });
+
   return (
     <div className="sessions">
       <div className="sessions-top">
@@ -580,54 +576,32 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
           {budget && <Text subdued>Fyrd today: {usd(budget.fyrdCostToday)} of {usd(budget.fyrdLimitUsd)}</Text>}
         </div>
         {error && <Alert status="danger" title={error} role="alert" />}
-        {createWarning && <Alert status="warning" title={createWarning} role="status" onClose={() => setCreateWarning(null)} />}
       </div>
       <div className="sessions-grid" style={{ "--list-w": `${listWidth}px`, "--attrs-w": `${attrsWidth}px` } as React.CSSProperties}>
         <aside className="pane pane-list" aria-label="Session list">
-          {controller && (
-            <ul className="session-list">
-              {row(controller, (
-                <>
-                  {exportButton(controller)}
-                  <Button appearance="ghost" size="small" icon={OpenIcon} aria-label="Open Controller" title="Open Controller in claude.ai" onClick={openController} />
-                  <Button appearance="ghost" size="small" icon={ReplaceIcon} aria-label="Replace Controller" title="Replace Controller" onClick={() => setConfirmReplace(true)} />
-                </>
-              ))}
-            </ul>
-          )}
-          {confirmReplace && (
-            <Alert status="warning" title="Replace the Controller?">
-              <Text>This archives the current Controller. You'll then create a new one.</Text>
-              <div style={{ display: "flex", gap: 8 }}>
-                <Button appearance="primary" size="small" onClick={replaceController}>Archive and replace</Button>
-                <Button appearance="ghost" size="small" onClick={() => setConfirmReplace(false)}>Cancel</Button>
-              </div>
-            </Alert>
-          )}
-          {state && !state.controller && (
-            <section className="create-controller" aria-labelledby="create-controller-h">
-              <Text variant="headline" el="h3" size="small" id="create-controller-h">Create Controller</Text>
-              <Text size="small">
-                Fyrd starts a new claude.ai session with your claude CLI and sends it the Controller's instructions.
-              </Text>
-              <div>
-                <Button appearance="primary" size="small" disabled={creating} aria-busy={creating} onClick={createController}>
-                  {creating ? "Creating…" : "Create Controller"}
-                </Button>
-              </div>
-            </section>
-          )}
+          <NewControllerForm defaultModel={controllerModel} onLaunched={onLaunched} />
           <SearchField aria-label="Search sessions" placeholder="Search sessions" value={search} onChange={(e) => setSearch(e.target.value)} onClear={() => setSearch("")} />
-          {sessions.length === 0 && <Text subdued size="small">{q ? "No sessions match that search." : "No other sessions."}</Text>}
-          {confirmArchive && (
-            <Alert status="warning" title={`Archive ${confirmArchive.title}?`}>
-              <Text>This archives the session on claude.ai and removes it from this list.</Text>
-              <div style={{ display: "flex", gap: 8 }}>
-                <Button appearance="primary" size="small" onClick={() => archiveSession(confirmArchive)}>Archive session</Button>
-                <Button appearance="ghost" size="small" onClick={() => setConfirmArchive(null)}>Cancel</Button>
-              </div>
-            </Alert>
+          {tree.starting.length + tree.swarms.length + tree.standing.length + tree.unassigned.length === 0 && (
+            <Text subdued size="small">{q ? "No sessions match that search." : "No sessions yet. Send a new controller above."}</Text>
           )}
+          {confirmArchive && (() => {
+            const n = isController(confirmArchive) ? childCount(confirmArchive.id) : 0;
+            return (
+              <Alert status="warning" title={`Archive ${confirmArchive.title}?`}>
+                <Text>
+                  {isController(confirmArchive)
+                    ? `This archives the controller and its ${n} session${n === 1 ? "" : "s"} on claude.ai and removes them from this list.`
+                    : "This archives the session on claude.ai and removes it from this list."}
+                </Text>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <Button appearance="primary" size="small" onClick={() => archiveSession(confirmArchive)}>
+                    {isController(confirmArchive) ? (n > 0 ? `Archive controller and ${n} session${n === 1 ? "" : "s"}` : "Archive controller") : "Archive session"}
+                  </Button>
+                  <Button appearance="ghost" size="small" onClick={() => setConfirmArchive(null)}>Cancel</Button>
+                </div>
+              </Alert>
+            );
+          })()}
           {renaming && (
             <form
               className="rename-form"
@@ -648,61 +622,64 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
             </form>
           )}
           <div className="session-groups pane-scroll">
-            {groups.map((g, gi) => {
-              const open = !collapsed.includes(g.persona);
-              const name = personaLabel(g.persona);
+            {tree.starting.length > 0 && (
+              <ul className="session-list" aria-label="Starting controllers">
+                {tree.starting.map((l) => (
+                  <li key={l.pendingId} className={`launch-row${l.error ? " launch-row-failed" : ""}`} data-pending-id={l.pendingId}>
+                    <span className="session-row-text">
+                      <span className="session-row-title">{l.name}</span>
+                      {l.summary && <span className="session-row-summary" title={l.summary}>{l.summary}</span>}
+                      {l.error
+                        ? <span className="launch-error" role="alert">{l.error}</span>
+                        : <span className="session-row-progress">starting…</span>}
+                    </span>
+                    {/* Any finished launch: a backstop for one whose session went before a poll listed it. */}
+                    {(l.error || l.done) && (
+                      <Button appearance="ghost" size="small" aria-label={`Dismiss ${l.name}`} onClick={() => dismissLaunch(l.pendingId)}>Dismiss</Button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {tree.swarms.map((sw) => {
+              const c = sw.controller;
+              // A search shows the matching children even under a collapsed controller.
+              const open = q !== "" || !collapsed.includes(c.id);
               return (
-                <section
-                  key={g.persona} className="session-group" aria-label={`${name} sessions`} data-persona={g.persona}
-                  onDragOver={(e) => { if (dragging?.kind === "group") e.preventDefault(); }}
-                  onDrop={(e) => {
-                    if (dragging?.kind !== "group") return;
-                    e.preventDefault();
-                    applyGroups(dropGroup(groups, dragging.id, g.persona));
-                    setDragging(null);
-                  }}
-                >
-                  <div className="session-group-head">
-                    {canReorder && (
-                      <span
-                        className="drag-handle" draggable aria-hidden="true" title={`Drag to move ${name}`}
-                        onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; setDragging({ kind: "group", id: g.persona }); }}
-                        onDragEnd={() => setDragging(null)}
-                      ><DragIcon /></span>
-                    )}
-                    <button type="button" className="session-group-toggle" aria-expanded={open} onClick={() => toggleGroup(g.persona)}>
-                      <span aria-hidden="true">{open ? "▾" : "▸"}</span>
-                      <span className="session-group-name">{name}</span>
-                      <Chip label={String(g.sessions.length)} size="small" aria-label={`${g.sessions.length} session${g.sessions.length === 1 ? "" : "s"}`} />
-                    </button>
-                    {canReorder && groups.length > 1 && (
-                      <span className="session-group-move">
-                        <Button appearance="ghost" size="small" icon={UpIcon} aria-label={`Move ${name} group up`} title="Move group up" disabled={gi === 0} onClick={() => applyGroups(moveGroupBy(groups, g.persona, -1))} />
-                        <Button appearance="ghost" size="small" icon={DownIcon} aria-label={`Move ${name} group down`} title="Move group down" disabled={gi === groups.length - 1} onClick={() => applyGroups(moveGroupBy(groups, g.persona, 1))} />
-                      </span>
-                    )}
-                  </div>
-                  {open && (
-                    <ul className="session-list">
-                      {g.sessions.map((s, si) => row(s, (
-                        <>
-                          {canReorder && (
-                            <>
-                              <Button appearance="ghost" size="small" icon={UpIcon} aria-label={`Move ${s.title} up`} title="Move up" disabled={si === 0} onClick={() => applyGroups(moveSessionBy(groups, s.id, -1))} />
-                              <Button appearance="ghost" size="small" icon={DownIcon} aria-label={`Move ${s.title} down`} title="Move down" disabled={si === g.sessions.length - 1} onClick={() => applyGroups(moveSessionBy(groups, s.id, 1))} />
-                            </>
-                          )}
-                          {exportButton(s)}
-                          <Button appearance="ghost" size="small" icon={EditIcon} aria-label={`Rename ${s.title}`} title="Rename session" onClick={() => setRenaming({ session: s, title: s.title })} />
-                          <Button appearance="ghost" size="small" icon={TrashIcon} aria-label={`Archive ${s.title}`} title="Archive session" onClick={() => setConfirmArchive(s)} />
-                        </>
-                      ), canReorder ? {
-                        onStart: () => setDragging({ kind: "session", id: s.id }),
-                        onEnd: () => setDragging(null),
-                        onDrop: () => { if (dragging?.kind === "session") applyGroups(dropSession(groups, dragging.id, s.id)); setDragging(null); },
-                      } : undefined))}
+                <section key={c.id} className="swarm" aria-label={`${c.title} swarm`}>
+                  <ul className="session-list">
+                    {row(c, (
+                      <>
+                        {exportButton(c)}
+                        <Button appearance="ghost" size="small" icon={TrashIcon} aria-label={`Archive ${c.title}`} title="Archive controller and its sessions" onClick={() => setConfirmArchive(c)} />
+                      </>
+                    ), {
+                      chevron: { open, onToggle: () => toggleCollapsed(c.id), count: childCount(c.id) },
+                      subtitle: c.summary,
+                      marker: open ? needsInput(c.id) : sw.needsInput,
+                    })}
+                  </ul>
+                  {open && sw.children.length > 0 && (
+                    <ul className="session-list swarm-children" aria-label={`${c.title} sessions`}>
+                      {sw.children.map(sessionRow)}
                     </ul>
                   )}
+                </section>
+              );
+            })}
+            {([["standing", "Standing", tree.standing], ["unassigned", "Unassigned", tree.unassigned]] as const).map(([key, name, list]) => {
+              if (list.length === 0) return null;
+              const open = q !== "" || !collapsed.includes(key);
+              return (
+                <section key={key} className="session-group" aria-label={`${name} sessions`}>
+                  <div className="session-group-head">
+                    <button type="button" className="session-group-toggle" aria-expanded={open} onClick={() => toggleCollapsed(key)}>
+                      <span aria-hidden="true">{open ? "▾" : "▸"}</span>
+                      <span className="session-group-name">{name}</span>
+                      <Chip label={String(list.length)} size="small" aria-label={`${list.length} session${list.length === 1 ? "" : "s"}`} />
+                    </button>
+                  </div>
+                  {open && <ul className="session-list">{list.map(sessionRow)}</ul>}
                 </section>
               );
             })}
@@ -747,7 +724,7 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
               </div>
               {blocked && (
                 <div id="budget-block">
-                  <Alert status="warning" title={blocked === "session" ? "Add budget to continue" : "Sending is paused until midnight except for the Controller"} role="status" />
+                  <Alert status="warning" title={blocked === "session" ? "Add budget to continue" : PAUSED_TEXT} role="status" />
                 </div>
               )}
               {transcript.fault && <Alert status="warning" title={transcript.fault} role="alert" />}
@@ -799,7 +776,7 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
                 sessionId={selected.id}
                 sending={sending}
                 blocked={blocked}
-                hint={blocked ? (blocked === "session" ? "Add budget to continue" : "Sending is paused until midnight except for the Controller") : undefined}
+                hint={blocked ? (blocked === "session" ? "Add budget to continue" : PAUSED_TEXT) : undefined}
                 height={composerHeight}
                 onSend={send}
               />
@@ -863,7 +840,7 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
                       notice={prNotices[u]}
                       nudges={(() => {
                         const st = prStatuses.find((p) => p.url === u) ?? listed(u);
-                        return st ? nudgesFor(st, all, controller) : [];
+                        return st ? nudgesFor(st, all) : [];
                       })()}
                       onNudge={(n) => pickNudge(u, n)}
                       {...stackProps(u)}
@@ -888,7 +865,7 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
               )}
               {confirmNudge && (
                 <ScrollIntoView><Alert status="warning" title={confirmNudge.nudge.confirm ?? "Send this request?"}>
-                  <Text>This starts a paid session through the Controller.</Text>
+                  <Text>This starts a paid session through {confirmNudge.nudge.to?.title ?? "the PR's controller"}.</Text>
                   <div style={{ display: "flex", gap: 8 }}>
                     <Button appearance="primary" size="small" onClick={() => void sendNudge(confirmNudge.url, confirmNudge.nudge)}>
                       Start PR Monitor

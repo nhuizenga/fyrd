@@ -134,7 +134,7 @@ public sealed class PersonaChangeRulesTests : IDisposable
             "**Current head.**",
             "**Answer every thread.**",
             "`Fixed in <sha>`",
-            "its first comment is one you posted in step 7",
+            "whose first comment is one your Reviewer posted",
             "the author's login proves nothing",
             "Never resolve anyone else's thread",
             "A pass counts only for the head commit",

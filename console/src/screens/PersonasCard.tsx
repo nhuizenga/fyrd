@@ -4,17 +4,11 @@ import { DataTable, createColumnHelper, type TableRow } from "@servicetitan/anvi
 import * as api from "../api";
 import type { HubPersona } from "../types";
 
-const MODELS = [
-  { id: "claude-opus-5-5", label: "Opus 5.5" },
-  { id: "claude-sonnet-5-5", label: "Sonnet 5.5" },
-  { id: "claude-haiku-5-5", label: "Haiku 5.5" },
-  { id: "claude-fable-5-2", label: "Fable 5.2" },
-  { id: "claude-fable-5-1", label: "Fable 5.1" },
-];
-const MODEL_OPTIONS = MODELS.map((m) => ({ id: m.id, label: `${m.label} · ${m.id}` }));
+import { MODEL_OPTIONS, modelLabel } from "../models";
+
+export { MODEL_OPTIONS };
 const APPLY_NOTE = "Changes apply to sessions created from now on.";
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const modelLabel = (id: string | null | undefined) => MODELS.find((m) => m.id === id)?.label ?? id ?? "";
 
 type PersonaRow = { id: string; name: string; model: string; defaultModel: string };
 

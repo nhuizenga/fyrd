@@ -13,8 +13,8 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 export const wordCount = (s: string) => s.split(/\s+/).filter(Boolean).length;
 const parseRoles = (s: string) => [...new Set(s.split(",").map((r) => r.trim()).filter(Boolean))];
 
-/** When a change reaches sessions: the Controller creates them, and it is sent new instructions only while it is idle. */
-const WHEN = "the Controller creates after it has taken its new instructions, which it gets the next time it is idle";
+/** When a change reaches sessions: a controller copies its instructions at launch, so only controllers launched after the change pass it on. */
+const WHEN = "created by controllers launched after the change";
 
 type Draft = { name: string; description: string; roles: string; body: string; isNew: boolean; seeded: boolean; updateAvailable: boolean };
 const draftOf = (s: SessionSkill): Draft => ({
@@ -89,7 +89,7 @@ function SetupScript({ setup, onChange, setError }: { setup: SessionSkillSetup; 
 
   const where = setup.environmentId
     ? `Paste this block into the setup script of environment ${setup.environmentId} at claude.ai/code`
-    : "Fyrd has no environment set (Settings, Environment), so sessions start in the Controller's environment: paste this block into that environment's setup script at claude.ai/code";
+    : "Fyrd has no environment set (Settings, Environment), so sessions start in their controller's environment: paste this block into that environment's setup script at claude.ai/code";
 
   return (
     <>

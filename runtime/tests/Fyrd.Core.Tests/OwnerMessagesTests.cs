@@ -102,6 +102,19 @@ public class OwnerMessagesTests
         }
     }
 
+    [Fact]
+    public async Task SendAsync_TimesOut_ThrowsTimeoutExceptionSayingItMayHaveBeenDelivered()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        await WithFakeClaude("cat >/dev/null\nsleep 30\n", async _ =>
+        {
+            var cli = new ClaudeCliOwnerMessages(TerminalRunners.ForThisPlatform(), sendTimeout: TimeSpan.FromMilliseconds(500));
+            var e = await Assert.ThrowsAsync<OwnerMessageTimeoutException>(() => cli.SendAsync("session_abc", "hi"));
+            Assert.Contains("may still have been delivered", e.Message);
+            Assert.IsAssignableFrom<OwnerMessageException>(e);
+        });
+    }
+
     // ---- Creating a session ----
 
     /// <summary>What <c>claude --cloud "controller"</c> printed on the owner's Windows machine (CLI 2.1.326).</summary>
@@ -115,6 +128,37 @@ public class OwnerMessagesTests
     public void CreateCommand_InteractiveCloudWithDescription()
     {
         Assert.Equal(["claude", "--cloud", "controller"], ClaudeCliOwnerMessages.CreateCommand("controller"));
+    }
+
+    [Fact]
+    public void CreateCommand_WithOptions_AppendsFlagsInOrder()
+    {
+        Assert.Equal(
+            ["claude", "--cloud", "controller", "--model", "claude-sonnet-5-5", "--name", "controller-2612011430",
+             "--permission-mode", "auto"],
+            ClaudeCliOwnerMessages.CreateCommand("controller",
+                new CreateOptions("claude-sonnet-5-5", "controller-2612011430", "auto")));
+    }
+
+    [Fact]
+    public void CreateCommand_NoOptions_Unchanged()
+    {
+        Assert.Equal(["claude", "--cloud", "controller"], ClaudeCliOwnerMessages.CreateCommand("controller", null));
+        Assert.Equal(["claude", "--cloud", "controller", "--name", "n"],
+            ClaudeCliOwnerMessages.CreateCommand("controller", new CreateOptions(Name: "n")));
+    }
+
+    [Theory]
+    [InlineData("-x", null, null)]
+    [InlineData("a b", null, null)]
+    [InlineData("", null, null)]
+    [InlineData(null, "--evil", null)]
+    [InlineData(null, "a;b", null)]
+    [InlineData(null, null, "yolo")]
+    public void CreateCommand_BadOption_Throws(string? model, string? name, string? mode)
+    {
+        Assert.Throws<ArgumentException>(() =>
+            ClaudeCliOwnerMessages.CreateCommand("controller", new CreateOptions(model, name, mode)));
     }
 
     [Theory]
@@ -377,7 +421,7 @@ public class OwnerMessagesTests
             using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
             var sw = System.Diagnostics.Stopwatch.StartNew();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-                new ClaudeCliOwnerMessages().CreateAsync("controller", Path.Combine(dir, "l"), cts.Token));
+                new ClaudeCliOwnerMessages().CreateAsync("controller", Path.Combine(dir, "l"), ct: cts.Token));
             Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10));
         });
     }
