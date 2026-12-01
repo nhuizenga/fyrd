@@ -107,6 +107,7 @@ export interface MockOptions {
 export async function mockApi(page: Page, opts: MockOptions = {}) {
   const sent: { url: string; body: unknown }[] = [];
   let uploads = 0;
+  let sessionOrder: { sessions: string[]; groups: string[] } = { sessions: [], groups: [] };
   const state: HubState = {
     sessions: [...(opts.sessions ?? SESSIONS), ...(opts.stack ? [STACK_SESSION] : [])].map((x) => (opts.prs && x.id === "session_b1" ? { ...x, pullRequests: opts.prs.map((p) => p.url) } : x)), questions: opts.questions ?? [], signedOut: false, lastError: null,
     lastPollAt: new Date().toISOString(),
@@ -177,6 +178,13 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       state.launches = (state.launches ?? []).filter((l) => l.pendingId !== dismiss[1]);
       return route.fulfill({ status: 204 });
     }
+    // A rename shows on the next state read, as the server's next poll would show it.
+    const rename = /^\/api\/hub\/sessions\/([^/]+)\/rename$/.exec(path);
+    if (rename && req.method() === "POST") {
+      const title = (req.postDataJSON() as { title: string }).title.trim();
+      state.sessions = state.sessions.map((s) => (s.id === rename[1] ? { ...s, title } : s));
+      return route.fulfill({ status: 204 });
+    }
     if (path === "/api/hub/state") return route.fulfill({ json: state });
     if (/^\/api\/hub\/sessions\/[^/]+\/budget$/.test(path)) {
       return route.fulfill({ json: { costToday: 47.5, limitUsd: 75, ratio: 0.63, estimated: true, blocked: null, canExtend: false, exempt: false } });
@@ -197,12 +205,16 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     if (/^\/api\/hub\/memory\/pending\/[^/]+\/approve$/.test(path)) return route.fulfill({ json: { id: "approved", text: "approved", source: "agent", at: new Date().toISOString() } });
     if (path === "/api/hub/memory/pending") return route.fulfill({ json: opts.pending ?? [] });
     if (path === "/api/hub/memory") return route.fulfill({ json: { scopes: [{ scope: "shared", label: "Shared", entries: opts.memory ?? [] }] } });
-    if (path === "/api/session-order") return route.fulfill({ json: { sessions: [], groups: [] } });
+    // Kept for the page's life, so a saved order survives a reload.
+    if (path === "/api/session-order") {
+      if (req.method() === "PUT") sessionOrder = req.postDataJSON() as typeof sessionOrder;
+      return route.fulfill({ json: sessionOrder });
+    }
     if (path === "/api/config") {
       return route.fulfill({ json: { sessionCap: 20, environmentId: null, sessionDailyLimitUsd: 50, fyrdDailyLimitUsd: 500, timeZone: "UTC" } });
     }
     if (req.method() !== "GET") return route.fulfill({ status: 204 });
     return route.fulfill({ status: 404, json: { detail: "not mocked" } });
   });
-  return { sent };
+  return { sent, savedOrder: () => sessionOrder };
 }

@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, vi } from "vitest";
 import * as api from "../api";
@@ -70,6 +70,9 @@ const launch = (o: Partial<ControllerLaunch> = {}): ControllerLaunch => ({
   startedAt: "2026-12-01T15:00:00Z", sessionId: null, error: null, done: false, ...o,
 });
 const before = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
+const swarmOrder = () => screen.getAllByRole("region").map((r) => r.getAttribute("aria-label")).filter((n) => n?.endsWith(" swarm"));
+/** The `<li>` of a session's row. */
+const rowItem = (id: string) => document.querySelector<HTMLElement>(`li[data-session-id="${id}"]`)!;
 
 it("controller pinned first", () => {
   renderScreen(two());
@@ -169,6 +172,25 @@ describe("new controller", () => {
     expect(await screen.findByRole("heading", { name: "controller-2612011500" })).toBeInTheDocument();
   });
 
+  it("opens the launch's own session, by id, not another session renamed to the launch's name", async () => {
+    vi.mocked(api.launchController).mockResolvedValue({ pendingId: "launch_x", name: "controller-2612011500" });
+    const onChanged = vi.fn();
+    const base = swarms();
+    // An older session the owner renamed to what the launch will be called.
+    const renamed = session({ id: "session_old", title: "controller-2612011500", role: "controller" });
+    const { rerender } = render(<Routed state={{ ...base, sessions: [...base.sessions, renamed] }} onChanged={onChanged} />);
+    await openNew();
+    await userEvent.type(box(), "Ship it{Enter}");
+    await screen.findByText(/it opens here when it's ready/);
+    // The server's launch has its session id; the poll hasn't listed it yet.
+    rerender(<Routed state={{ ...base, sessions: [...base.sessions, renamed], launches: [launch({ pendingId: "launch_x", sessionId: "session_new" })] }} onChanged={onChanged} />);
+    await act(async () => {});
+    expect(window.location.hash).toBe("#/sessions/new");
+    // The launch is gone once the poll lists its session, also renamed by now: still opens it.
+    rerender(<Routed state={{ ...base, sessions: [...base.sessions, renamed, session({ id: "session_new", title: "Docs", role: "controller" })] }} onChanged={onChanged} />);
+    await vi.waitFor(() => expect(window.location.hash).toBe("#/sessions/session_new"));
+  });
+
   it("a launch from the server shows as starting until its session is listed", () => {
     renderScreen(swarms({ launches: [launch()] }));
     const list = screen.getByRole("list", { name: "Starting controllers" });
@@ -234,13 +256,13 @@ describe("swarms", () => {
     expect(screen.getByText("reviewer-b1")).toBeInTheDocument();
   });
 
-  it("controllers needing input come first, then the most recent", () => {
-    const order = () => screen.getAllByRole("region").map((r) => r.getAttribute("aria-label")).filter((n) => n?.endsWith(" swarm"));
+  it("controllers default to the most recent first; needing input marks a row but doesn't move it", () => {
     renderScreen(swarms());
-    expect(order()).toEqual(["controller-2612011430 swarm", "controller-2612010915 swarm"]);
+    expect(swarmOrder()).toEqual(["controller-2612011430 swarm", "controller-2612010915 swarm"]);
     cleanup();
     renderScreen(swarms({ notifications: [{ id: "r2:1", sessionId: "r2", sessionTitle: "reviewer-b1", headline: "Which?", text: null, at: "2026-12-01T00:00:00Z" }] }));
-    expect(order()).toEqual(["controller-2612010915 swarm", "controller-2612011430 swarm"]);
+    expect(swarmOrder()).toEqual(["controller-2612011430 swarm", "controller-2612010915 swarm"]);
+    expect(within(rowButton("reviewer-b1")).getByRole("img", { name: "Needs your input" })).toBeInTheDocument();
   });
 
   it("controller subtitle is its launch summary", () => {
@@ -275,10 +297,16 @@ describe("swarms", () => {
     expect(onChanged).toHaveBeenCalled();
   });
 
-  it("a controller has no rename button (the server refuses it)", () => {
-    renderScreen(swarms());
-    expect(screen.queryByRole("button", { name: "Rename controller-2612011430" })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Rename builder-a1" })).toBeInTheDocument();
+  it("a controller can be renamed like any session", async () => {
+    vi.mocked(api.renameSession).mockResolvedValue(undefined);
+    const onChanged = renderScreen(swarms());
+    await userEvent.click(screen.getByRole("button", { name: "Rename controller-2612011430" }));
+    const name = screen.getByLabelText("Session name");
+    expect(name).toHaveValue("controller-2612011430");
+    await userEvent.clear(name);
+    await userEvent.type(name, "Docs rework{Enter}");
+    expect(api.renameSession).toHaveBeenCalledWith("c1", "Docs rework");
+    expect(onChanged).toHaveBeenCalled();
   });
 
   it("search keeps a controller whose child matches, with only the matching children", async () => {
@@ -289,6 +317,118 @@ describe("swarms", () => {
     expect(screen.queryByText("builder-a1")).not.toBeInTheDocument();
     expect(screen.queryByText("controller-2612010915")).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Unassigned sessions" })).not.toBeInTheDocument();
+  });
+});
+
+describe("reordering", () => {
+  const childOrder = (controllerTitle: string) =>
+    within(screen.getByRole("list", { name: `${controllerTitle} sessions` })).getAllByRole("button")
+      .filter((b) => b.className.includes("row-btn")).map((b) => b.textContent);
+  /** Fires a whole HTML5 drag of one row onto another. */
+  const drag = (fromId: string, toId: string) => {
+    const data = { effectAllowed: "", dropEffect: "", setData: () => {}, getData: () => "" };
+    fireEvent.dragStart(rowItem(fromId), { dataTransfer: data });
+    const over = fireEvent.dragOver(rowItem(toId), { dataTransfer: data });
+    fireEvent.drop(rowItem(toId), { dataTransfer: data });
+    fireEvent.dragEnd(rowItem(fromId), { dataTransfer: data });
+    // fireEvent returns false when the handler called preventDefault: the drop was allowed.
+    return !over;
+  };
+
+  beforeEach(() => {
+    vi.mocked(api.saveSessionOrder).mockImplementation(async (o) => o);
+  });
+
+  it("applies the saved order; a session it doesn't hold goes on top of its group", async () => {
+    vi.mocked(api.getSessionOrder).mockResolvedValue({ sessions: ["c2", "r2", "c1", "v1"], groups: ["builder"] });
+    renderScreen(swarms());
+    await vi.waitFor(() => expect(swarmOrder()).toEqual(["controller-2612010915 swarm", "controller-2612011430 swarm"]));
+    // builder-a1 has no saved place: it goes first.
+    expect(childOrder("controller-2612011430")).toEqual(["builder-a1", "validator-a1"]);
+  });
+
+  it("Move up on a controller moves its whole swarm and saves the order, keeping the stored groups", async () => {
+    vi.mocked(api.getSessionOrder).mockResolvedValue({ sessions: [], groups: ["builder"] });
+    renderScreen(swarms());
+    await vi.waitFor(() => expect(api.getSessionOrder).toHaveBeenCalled());
+    expect(screen.getByRole("button", { name: "Move controller-2612011430 up" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Move controller-2612010915 up" }));
+    expect(swarmOrder()).toEqual(["controller-2612010915 swarm", "controller-2612011430 swarm"]);
+    expect(api.saveSessionOrder).toHaveBeenCalledWith({ sessions: ["c2", "r2", "c1", "b1", "v1", "t", "o"], groups: ["builder"] });
+    expect(childOrder("controller-2612010915")).toEqual(["reviewer-b1"]);
+  });
+
+  it("Move down on a child moves it within its own controller only", async () => {
+    renderScreen(swarms());
+    expect(screen.getByRole("button", { name: "Move validator-a1 down" })).toBeDisabled();
+    await userEvent.click(screen.getByRole("button", { name: "Move builder-a1 down" }));
+    expect(childOrder("controller-2612011430")).toEqual(["validator-a1", "builder-a1"]);
+    expect(api.saveSessionOrder).toHaveBeenCalledWith({ sessions: ["c1", "v1", "b1", "c2", "r2", "t", "o"], groups: [] });
+  });
+
+  it("dragging a controller onto another moves its swarm; a child onto a sibling reorders the swarm", async () => {
+    renderScreen(swarms());
+    expect(rowItem("c2")).toHaveAttribute("draggable", "true");
+    expect(drag("c2", "c1")).toBe(true);
+    expect(swarmOrder()).toEqual(["controller-2612010915 swarm", "controller-2612011430 swarm"]);
+    expect(drag("b1", "v1")).toBe(true);
+    expect(childOrder("controller-2612011430")).toEqual(["validator-a1", "builder-a1"]);
+    expect(api.saveSessionOrder).toHaveBeenCalledTimes(2);
+  });
+
+  it("refuses a drop across swarms or groups, and marks the refused target", async () => {
+    renderScreen(swarms());
+    const data = { effectAllowed: "", dropEffect: "", setData: () => {}, getData: () => "" };
+    fireEvent.dragStart(rowItem("b1"), { dataTransfer: data });
+    expect(fireEvent.dragOver(rowItem("r2"), { dataTransfer: data })).toBe(true);
+    expect(rowItem("r2")).toHaveClass("drop-refused");
+    fireEvent.drop(rowItem("r2"), { dataTransfer: data });
+    fireEvent.dragEnd(rowItem("b1"), { dataTransfer: data });
+    expect(rowItem("r2")).not.toHaveClass("drop-refused");
+    expect(drag("b1", "c2")).toBe(false);
+    expect(drag("c1", "b1")).toBe(false);
+    expect(drag("t", "o")).toBe(false);
+    expect(api.saveSessionOrder).not.toHaveBeenCalled();
+    expect(childOrder("controller-2612011430")).toEqual(["builder-a1", "validator-a1"]);
+    expect(childOrder("controller-2612010915")).toEqual(["reviewer-b1"]);
+  });
+
+  it("a valid target is marked while dragged over", () => {
+    renderScreen(swarms());
+    const data = { effectAllowed: "", dropEffect: "", setData: () => {}, getData: () => "" };
+    fireEvent.dragStart(rowItem("c2"), { dataTransfer: data });
+    expect(rowItem("c2")).toHaveClass("dragging");
+    fireEvent.dragOver(rowItem("c1"), { dataTransfer: data });
+    expect(rowItem("c1")).toHaveClass("drop-target");
+    fireEvent.dragLeave(rowItem("c1"), { dataTransfer: data });
+    expect(rowItem("c1")).not.toHaveClass("drop-target");
+    fireEvent.dragEnd(rowItem("c2"), { dataTransfer: data });
+    expect(rowItem("c2")).not.toHaveClass("dragging");
+  });
+
+  it("while a search is active nothing can be reordered", async () => {
+    renderScreen(swarms());
+    await userEvent.type(screen.getByLabelText("Search sessions"), "a1");
+    expect(screen.queryByRole("button", { name: /^Move / })).not.toBeInTheDocument();
+    expect(rowItem("c1")).toHaveAttribute("draggable", "false");
+    expect(drag("b1", "v1")).toBe(false);
+    expect(api.saveSessionOrder).not.toHaveBeenCalled();
+  });
+
+  it("the New controller row and launch rows can't be dragged", () => {
+    renderScreen(swarms({ launches: [launch()] }));
+    const newRow = rowButton("New controller").closest("li")!;
+    expect(newRow).not.toHaveAttribute("draggable", "true");
+    const starting = within(screen.getByRole("list", { name: "Starting controllers" })).getByRole("listitem");
+    expect(starting).not.toHaveAttribute("draggable", "true");
+    expect(within(starting).queryByRole("button", { name: /^Move / })).not.toBeInTheDocument();
+  });
+
+  it("a save that fails shows the error", async () => {
+    vi.mocked(api.saveSessionOrder).mockRejectedValue(new Error("disk full"));
+    renderScreen(swarms());
+    await userEvent.click(screen.getByRole("button", { name: "Move controller-2612010915 up" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("disk full");
   });
 });
 
@@ -581,7 +721,7 @@ it("search filters by name", async () => {
 it("list order: New controller, search, the controller, then the unassigned sessions", () => {
   renderScreen(two());
   const pane = screen.getByRole("complementary", { name: "Session list" });
-  const ctlRow = screen.getByRole("button", { name: /^(?!Export|Archive|Collapse|Expand|Send|New controller).*controller/ }).closest("li")!;
+  const ctlRow = screen.getByRole("button", { name: /^(?!Export|Archive|Rename|Move|Collapse|Expand|Send|New controller).*controller/ }).closest("li")!;
   expect(pane).toContainElement(ctlRow);
   expect(ctlRow).toContainElement(screen.getByRole("button", { name: "Archive controller" }));
   const search = screen.getByLabelText("Search sessions");
@@ -594,7 +734,7 @@ it("list order: New controller, search, the controller, then the unassigned sess
 it("a search that matches no controller or child hides that controller", async () => {
   renderScreen(two());
   await userEvent.type(screen.getByLabelText("Search sessions"), "beta");
-  expect(screen.queryByRole("button", { name: /^(?!Export|Archive|Collapse|Expand|Send|New controller).*controller/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^(?!Export|Archive|Rename|Move|Collapse|Expand|Send|New controller).*controller/ })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /^(?!Archive|Rename|Export|Move).*alpha-1/ })).not.toBeInTheDocument();
 });
 
@@ -807,11 +947,11 @@ it("each session row has a trash button that confirms, then archives that sessio
   expect(onChanged).toHaveBeenCalled();
 });
 
-it("each non-Controller row has a pencil button, left of the trash, that renames the session", async () => {
+it("every row, a controller's too, has a pencil button, left of the trash, that renames the session", async () => {
   vi.mocked(api.renameSession).mockResolvedValue(undefined);
   const onChanged = renderScreen(two());
-  expect(screen.getAllByRole("button", { name: /^Rename / })).toHaveLength(2);
-  expect(screen.queryByRole("button", { name: "Rename controller" })).not.toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: /^Rename / })).toHaveLength(3);
+  expect(screen.getByRole("button", { name: "Rename controller" })).toBeInTheDocument();
   const pencil = screen.getByRole("button", { name: "Rename beta-2" });
   const trash = screen.getByRole("button", { name: "Archive beta-2" });
   expect(pencil.compareDocumentPosition(trash) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();

@@ -1,10 +1,11 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { SESSIONS, mockApi, session } from "./mockApi";
 
 const S = [
   ...SESSIONS,
   session({ id: "session_c2", title: "controller-2612010915", role: "controller", parentId: null, summary: "fix dbt lint", lastActivity: new Date(Date.now() - 3 * 3600_000).toISOString() }),
-  session({ id: "session_r2", title: "reviewer-b1", role: "reviewer", parentId: "session_c2" }),
+  // Older than the other swarm's sessions, so the default order (most recent first) is fixed.
+  session({ id: "session_r2", title: "reviewer-b1", role: "reviewer", parentId: "session_c2", lastActivity: new Date(Date.now() - 3 * 3600_000).toISOString() }),
   session({ id: "session_t", title: "tuner", role: "tuner", parentId: null, standing: true }),
   session({ id: "session_o", title: "builder-old", parentId: null }),
 ];
@@ -86,4 +87,75 @@ test("at the session cap the thread pane shows the server's text and the message
   await box.press("Enter");
   await expect(page.getByRole("region", { name: "Conversation" }).getByRole("alert")).toHaveText("20/20 sessions live");
   await expect(box).toHaveValue("One more");
+});
+
+const li = (page: Page, id: string) => page.locator(`li[data-session-id="${id}"]`);
+
+test.describe("reordering", () => {
+  const swarmNames = (page: Page) =>
+    page.getByRole("complementary", { name: "Session list" }).locator("section.swarm").evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
+  const childNames = (page: Page) =>
+    page.getByRole("list", { name: "Controller role sessions" }).locator(".session-row-title").allTextContents();
+
+  test("dragging a controller moves its whole swarm, and the order survives a reload", async ({ page }) => {
+    const { savedOrder } = await mockApi(page, { sessions: S });
+    await page.goto("/#/sessions");
+    await expect.poll(() => swarmNames(page)).toEqual(["Controller role swarm", "controller-2612010915 swarm"]);
+    await li(page, "session_c2").dragTo(li(page, "session_ctl"));
+    await expect.poll(() => swarmNames(page)).toEqual(["controller-2612010915 swarm", "Controller role swarm"]);
+    await expect.poll(() => savedOrder().sessions.slice(0, 3)).toEqual(["session_c2", "session_r2", "session_ctl"]);
+    // Its child moved with it.
+    await expect(page.getByRole("list", { name: "controller-2612010915 sessions" })).toContainText("reviewer-b1");
+    await page.reload();
+    await expect.poll(() => swarmNames(page)).toEqual(["controller-2612010915 swarm", "Controller role swarm"]);
+  });
+
+  test("dragging a child reorders it within its own swarm, and survives a reload", async ({ page }) => {
+    await mockApi(page, { sessions: S });
+    await page.goto("/#/sessions");
+    await expect.poll(() => childNames(page)).toEqual(["builder-docs", "builder-prime-sieve", "reviewer-api", "validator-web"]);
+    await li(page, "session_b2").dragTo(li(page, "session_b3"));
+    await expect.poll(() => childNames(page)).toEqual(["builder-prime-sieve", "reviewer-api", "builder-docs", "validator-web"]);
+    await page.reload();
+    await expect.poll(() => childNames(page)).toEqual(["builder-prime-sieve", "reviewer-api", "builder-docs", "validator-web"]);
+  });
+
+  test("a drop across swarms or groups is refused", async ({ page }) => {
+    const { sent } = await mockApi(page, { sessions: S });
+    await page.goto("/#/sessions");
+    await expect(li(page, "session_r2")).toBeVisible();
+    await li(page, "session_r2").dragTo(li(page, "session_b2"));
+    await li(page, "session_t").dragTo(li(page, "session_o"));
+    await li(page, "session_ctl").dragTo(li(page, "session_r2"));
+    await expect(page.getByRole("list", { name: "controller-2612010915 sessions" }).locator(".session-row-title")).toHaveText(["reviewer-b1"]);
+    expect(await childNames(page)).toEqual(["builder-docs", "builder-prime-sieve", "reviewer-api", "validator-web"]);
+    expect(await swarmNames(page)).toEqual(["Controller role swarm", "controller-2612010915 swarm"]);
+    expect(sent.filter((x) => x.url === "/api/session-order")).toEqual([]);
+  });
+
+  test("Move up is the keyboard way, and reordering is off while a search is active", async ({ page }) => {
+    await mockApi(page, { sessions: S });
+    await page.goto("/#/sessions");
+    await li(page, "session_c2").locator(".row-btn").focus();
+    // Keyboard only: Tab-reachable from the row, and Enter moves it.
+    const up = page.getByRole("button", { name: "Move controller-2612010915 up" });
+    await up.focus();
+    await page.keyboard.press("Enter");
+    await expect.poll(() => swarmNames(page)).toEqual(["controller-2612010915 swarm", "Controller role swarm"]);
+    await page.getByLabel("Search sessions").fill("builder");
+    await expect(page.getByRole("button", { name: /^Move / })).toHaveCount(0);
+    await expect(li(page, "session_b2")).toHaveAttribute("draggable", "false");
+  });
+});
+
+test("a controller can be renamed", async ({ page }) => {
+  const { sent } = await mockApi(page, { sessions: S });
+  await page.goto("/#/sessions");
+  const list = page.getByRole("complementary", { name: "Session list" });
+  await li(page, "session_c2").locator(".row-btn").focus();
+  await list.getByRole("button", { name: "Rename controller-2612010915" }).click();
+  await list.getByLabel("Session name").fill("dbt lint fixes");
+  await list.getByRole("button", { name: "Save name" }).click();
+  await expect.poll(() => sent).toContainEqual({ url: "/api/hub/sessions/session_c2/rename", body: { title: "dbt lint fixes" } });
+  await expect(list.locator("section.swarm").nth(1)).toHaveAttribute("aria-label", "dbt lint fixes swarm");
 });
