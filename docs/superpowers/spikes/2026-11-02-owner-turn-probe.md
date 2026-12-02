@@ -65,14 +65,21 @@ Controller-spawned Builder. The server stamps it `client_platform: claude_code_s
 `demoting unwrapped inbound message to peer origin: client_platform=(absent)`). Running the real CLI is the owner's
 client sending the turn, not spoofing. Setting the header on Fyrd's own HTTP calls would be spoofing, and stays ruled out.
 
-## Decision: attachments go as an HTTP user event (2026-12-02)
+## Decision: attachments go as an HTTP user event (2026-12-02), conflict open
 
 The owner decided on 2026-12-02 to send attached files through the claude.ai web upload route and an HTTP user event with
 `file_attachments` (PR #88; `docs/reference/cloud-session-web-api.md`), because the CLI cannot carry attachments and the
-Files API route gave sessions a 404. This is a recorded exception to "no relaying text as user events" above, and only for
-messages that carry owner-attached files (`ICloudSessions.SendWithFilesAsync`, and the files event that precedes an answer).
-Everything else, including the text of an answer, keeps the CLI route. The exception does not set `client_platform` or any
-other header, so it is not spoofing.
+Files API cannot download uploads (a session got a 404). That is all the owner decided.
+
+This route conflicts with the recorded rule "no relaying text as user events" (the Finding of 2026-11-02 above and its
+Reading-the-results row): it posts the owner's text, or "The owner attached these files…", as an HTTP user event, which the
+harness wraps as a peer message. The owner has not approved an exception, and the conflict awaits the owner's decision:
+either the route stands as an exception for messages and answers that carry files, or the design changes.
+
+Scope: only a typed message with files (`ICloudSessions.SendWithFilesAsync`) and the files event that precedes an answer with
+files use this route. Typed messages, prompts and notices without files keep the CLI route. An answer to a question is a
+`control_response` that `CloudSessionClient.AnswerQuestionAsync` posts over HTTP, as before this PR. The upload and the event
+send no CLI identity: neither sets the `anthropic-client-platform` header (no `client_platform` stamp) or any other client-identity header.
 
 Consequences, expected from the findings above and not confirmed: such a message arrives wrapped as a peer message, so it
 reads as a request from a peer and cannot carry an approval. Unverified live: nothing in this repo has run it against a real

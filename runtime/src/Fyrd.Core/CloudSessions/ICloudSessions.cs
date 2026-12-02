@@ -23,8 +23,10 @@ public interface ICloudSessions
 
     /// <summary>
     /// Posts one user event that lists <paramref name="files"/> (already uploaded, see <see cref="IFiles"/>) in
-    /// <c>file_attachments</c>, the web UI's route (docs/reference/cloud-session-web-api.md). The only message Fyrd posts
+    /// <c>file_attachments</c>, the web UI's route (docs/reference/cloud-session-web-api.md). The only user event Fyrd posts
     /// over HTTP: it is for messages with attachments, which the CLI send in <see cref="IOwnerMessages"/> cannot carry.
+    /// (An answer is a <c>control_response</c>, posted over HTTP by <see cref="AnswerQuestionAsync"/>.) Open owner question:
+    /// this conflicts with the rule "no relaying text as user events" (docs/superpowers/spikes/2026-11-02-owner-turn-probe.md).
     /// Throws <see cref="AttachmentException"/> when the session does not accept it.
     /// </summary>
     Task SendWithFilesAsync(string sessionId, string text, IReadOnlyList<UploadedFile> files, CancellationToken ct = default);

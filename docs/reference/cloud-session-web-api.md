@@ -109,7 +109,7 @@ Assumptions no one has verified (Fyrd was built without a live call):
 
 - The upload endpoint accepts the OAuth bearer token (the capture used cookies).
 - The route and the `file_attachments` shape stay as captured; they are undocumented.
-- A user event posted over HTTP is read by the session as a peer's message ("Another Claude session sent a message", see `docs/superpowers/spikes/2026-11-02-owner-turn-probe.md`), not as the owner's turn, because only the CLI stamps its client platform. Messages with files therefore reach the session wrapped as a peer's.
+- A user event posted over HTTP is read by the session as a peer's message ("Another Claude session sent a message", see `docs/superpowers/spikes/2026-11-02-owner-turn-probe.md`), not as the owner's turn, because only the CLI stamps its client platform. Messages with files therefore reach the session wrapped as a peer's. This conflicts with the recorded rule "no relaying text as user events"; the owner has not yet decided whether it stands as an exception (see the Decision section of that note).
 - A session waiting on a question accepts the files event that arrives before its answer.
 - The `file_attachments` event post is accepted with the OAuth token. Fyrd's other `/v1/code` calls use it, but the capture was made with cookies.
 
