@@ -142,6 +142,14 @@ internal static partial class HubEndpoints
                     return Results.Problem("Too many attached files are waiting to be sent — send or remove some first.", statusCode: StatusCodes.Status429TooManyRequests);
                 await using var content = file.OpenReadStream();
                 var uploaded = await files.UploadAsync(content, Path.GetFileName(file.FileName), file.ContentType, ct);
+                // What claude.ai echoes is not trusted: the name and type are made safe and the size is clamped before they are
+                // stored or shown (they later reach the session in file_attachments and the answer note).
+                uploaded = uploaded with
+                {
+                    Filename = Attachments.SafeName(uploaded.Filename),
+                    MimeType = Attachments.SafeMime(uploaded.MimeType),
+                    SizeBytes = Math.Clamp(uploaded.SizeBytes, 0, UploadStore.MaxBytes),
+                };
                 uploads.Add(uploaded);
                 return Results.Ok(new { id = uploaded.Id, name = uploaded.Filename, mimeType = uploaded.MimeType, size = uploaded.SizeBytes });
             }));

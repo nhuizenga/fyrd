@@ -48,7 +48,7 @@ public static class Attachments
         }
         var clean = sb.ToString().Trim();
         if (clean.Length > 200) clean = clean[..200];
-        return clean.Length == 0 ? "file" : clean;
+        return clean.Length == 0 || clean is "." or ".." ? "file" : clean;
     }
 
     public static string SafeMime(string mime) =>

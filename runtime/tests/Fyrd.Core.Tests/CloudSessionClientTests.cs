@@ -324,6 +324,18 @@ public sealed class CloudSessionClientTests : IDisposable
         Assert.True(att.GetProperty("is_image").GetBoolean());
     }
 
+    [Fact]
+    public async Task SendWithFiles_SanitizesFileNameAndMime_InFileAttachments()
+    {
+        var h = new FakeHandler(HttpStatusCode.OK, "{}");
+        var hostile = new UploadedFile("21beca2f-c440-4659-990f-a1eb46f3472b", "a\"`\n<b>/..\\x.png", "text/plain\nX: y", 3, false);
+        await Client(h).SendWithFilesAsync("session_01abc", "x", [hostile]);
+        var att = Assert.Single(JsonDocument.Parse(Assert.Single(h.Requests).Body!).RootElement
+            .GetProperty("events")[0].GetProperty("payload").GetProperty("file_attachments").EnumerateArray());
+        Assert.Equal("ab..x.png", att.GetProperty("file_name").GetString());
+        Assert.Equal("application/octet-stream", att.GetProperty("mime_type").GetString());
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.Unauthorized)]
     [InlineData(HttpStatusCode.Forbidden)]

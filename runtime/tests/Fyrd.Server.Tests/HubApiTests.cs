@@ -1225,6 +1225,21 @@ public class HubApiTests
     }
 
     [Fact]
+    public async Task Upload_SanitizesWhatClaudeAiEchoes_NameTypeAndSize()
+    {
+        using var f = new FyrdFactory();
+        f.Files.Echo = u => u with { Filename = "..", MimeType = "text/plain\nX: y", SizeBytes = long.MaxValue };
+        var c = f.CreateClient();
+        using var form = new MultipartFormDataContent { { new ByteArrayContent([1, 2, 3]), "file", "a.txt" } };
+        var r = await c.PostAsync("/api/hub/uploads", form);
+        Assert.Equal(HttpStatusCode.OK, r.StatusCode);
+        var j = await r.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
+        Assert.Equal("file", j.GetProperty("name").GetString());
+        Assert.Equal("application/octet-stream", j.GetProperty("mimeType").GetString());
+        Assert.Equal(UploadStore.MaxBytes, j.GetProperty("size").GetInt64());
+    }
+
+    [Fact]
     public async Task Upload_StoresFileAndReturnsItsId()
     {
         using var f = new FyrdFactory();

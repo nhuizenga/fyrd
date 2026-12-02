@@ -46,9 +46,18 @@ public sealed class WebUploadsTests : IDisposable
     }
 
     [Fact]
-    public async Task Upload_Image_IsFlagged() =>
-        Assert.True((await Api(new FakeHandler(HttpStatusCode.OK, Ok.Replace("text/plain", "image/png")))
-            .UploadAsync(new MemoryStream([1]), "a.png", "image/png")).IsImage);
+    public async Task Upload_Image_IsFlagged_FromTheResponsesMediaType_NotTheRequestMime()
+    {
+        // Request says text, response says image: the response decides.
+        var img = await Api(new FakeHandler(HttpStatusCode.OK, Ok.Replace("text/plain", "image/png")))
+            .UploadAsync(new MemoryStream([1]), "a.png", "text/plain");
+        Assert.True(img.IsImage);
+        Assert.Equal("image/png", img.MimeType);
+        // And the other way round.
+        var txt = await Api(new FakeHandler(HttpStatusCode.OK, Ok)).UploadAsync(new MemoryStream([1]), "a.txt", "image/png");
+        Assert.False(txt.IsImage);
+        Assert.Equal("text/plain", txt.MimeType);
+    }
 
     [Fact]
     public async Task Upload_CookieMode_SendsTheOwnersCookie_AndNoBearer()
@@ -107,11 +116,27 @@ public sealed class WebUploadsTests : IDisposable
         Assert.Contains($"HTTP {(int)status}", e.Message);
         Assert.Contains("not attached", e.Message);
         Assert.Contains(WebUploadAuth.CookieVariable, e.Message);
+        Assert.Contains("Cookie header", e.Message);
+        Assert.Contains("/fyrd:down", e.Message);
+        Assert.Contains("/fyrd:up", e.Message);
+    }
+
+    [Fact]
+    public async Task Upload_RefusedCookie_SaysItMayHaveExpired_AndNeedsARestart()
+    {
+        var auth = new WebUploadAuth(WebUploadAuthMode.Cookie, "sessionKey=abc");
+        var e = await Assert.ThrowsAsync<AttachmentException>(() =>
+            Api(new FakeHandler(HttpStatusCode.Forbidden, "{}"), auth).UploadAsync(new MemoryStream([1]), "a", null));
+        Assert.Contains("expired", e.Message);
+        Assert.Contains("/fyrd:down", e.Message);
+        Assert.Contains("/fyrd:up", e.Message);
+        Assert.DoesNotContain("sessionKey=abc", e.Message);
     }
 
     [Theory]
     [InlineData(HttpStatusCode.NotFound)]
     [InlineData(HttpStatusCode.MethodNotAllowed)]
+    [InlineData(HttpStatusCode.Gone)]
     public async Task Upload_RouteGone_SaysItMayHaveChanged(HttpStatusCode status)
     {
         var e = await Assert.ThrowsAsync<AttachmentException>(() =>
@@ -282,6 +307,13 @@ public sealed class AttachmentsTests
         Assert.Equal("..x", Attachments.SafeName("../x"));
         Assert.Equal("file", Attachments.SafeName("///"));
     }
+
+    [Theory]
+    [InlineData(".")]
+    [InlineData("..")]
+    [InlineData(" .. ")]
+    [InlineData("/./")]
+    public void SafeName_NeverReturnsADotName(string name) => Assert.Equal("file", Attachments.SafeName(name));
 
     [Fact]
     public void SafeMime_FallsBackForOddValues()

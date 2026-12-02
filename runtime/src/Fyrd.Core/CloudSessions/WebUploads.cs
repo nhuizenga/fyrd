@@ -72,9 +72,11 @@ public sealed class WebUploadAuth(WebUploadAuthMode mode = WebUploadAuthMode.Bea
 
     /// <summary>What to tell the owner when claude.ai refuses the credential.</summary>
     public string RefusedHint => Mode == WebUploadAuthMode.Cookie
-        ? $"The cookie in {CookieVariable} may have expired."
-        : $"Fyrd sent the Claude Code sign-in token, which this undocumented endpoint may not accept (unverified); "
-          + $"set {ModeVariable}=cookie and {CookieVariable} to use a claude.ai session cookie instead.";
+        ? $"The cookie in {CookieVariable} (the Cookie header of a signed-in claude.ai browser session) may have expired or be wrong. "
+          + $"After changing it, run /fyrd:down then /fyrd:up: Fyrd reads it only at startup."
+        : $"Fyrd sent the Claude Code sign-in token, which this undocumented endpoint may not accept (unverified). "
+          + $"Set {ModeVariable}=cookie and {CookieVariable} to the Cookie header of a signed-in claude.ai browser session, "
+          + $"then run /fyrd:down and /fyrd:up: Fyrd reads both only at startup.";
 }
 
 public enum WebUploadAuthMode { Bearer, Cookie, Invalid }
