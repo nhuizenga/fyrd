@@ -1233,7 +1233,7 @@ public class HubApiTests
         var r = await f.CreateClient().PostAsync("/api/hub/uploads", form);
         Assert.Equal(HttpStatusCode.OK, r.StatusCode);
         var j = await r.Content.ReadFromJsonAsync<System.Text.Json.JsonElement>();
-        Assert.Equal("file_1", j.GetProperty("id").GetString());
+        Assert.Equal("00000000-0000-4000-8000-000000000001", j.GetProperty("id").GetString());
         Assert.Equal("a.bin", j.GetProperty("name").GetString());
         Assert.Equal(3, j.GetProperty("size").GetInt64());
         Assert.Equal(("a.bin", 3L), (f.Files.Uploads.Single().Name, f.Files.Uploads.Single().Length));
@@ -1262,16 +1262,18 @@ public class HubApiTests
     }
 
     [Fact]
-    public async Task Upload_FilesApiRejectsCredentials_502()
+    public async Task Upload_ClaudeRefuses_502WithTheReason_NothingStored()
     {
         using var f = new FyrdFactory();
-        f.Files.Fail = new CloudSessionAuthException(401);
+        f.Files.Fail = new AttachmentException("claude.ai refused the file upload (HTTP 403), so the file was not attached.");
         using var form = new MultipartFormDataContent { { new ByteArrayContent([1]), "file", "a.txt" } };
-        Assert.Equal(HttpStatusCode.BadGateway, (await f.CreateClient().PostAsync("/api/hub/uploads", form)).StatusCode);
+        var r = await f.CreateClient().PostAsync("/api/hub/uploads", form);
+        Assert.Equal(HttpStatusCode.BadGateway, r.StatusCode);
+        Assert.Contains("HTTP 403", await r.Content.ReadAsStringAsync());
     }
 
     [Fact]
-    public async Task Message_WithFiles_AppendsDownloadInstructions_AndConsumesIds()
+    public async Task Message_WithFiles_GoesOverTheWebRoute_NotTheCli_AndConsumesIds()
     {
         using var f = new FyrdFactory();
         Seed(f);
@@ -1279,15 +1281,26 @@ public class HubApiTests
         var id = await UploadAsync(c);
         var r = await c.PostAsJsonAsync($"/api/hub/sessions/{SessionId}/message", new { text = "see attached", fileIds = new[] { id } });
         Assert.Equal(HttpStatusCode.NoContent, r.StatusCode);
-        var text = Assert.Single(f.Owner.Sent).Text;
-        Assert.StartsWith("see attached\n\n", text);
-        Assert.Contains("https://api.anthropic.com/v1/files/<file id>/content", text);
-        Assert.Contains("anthropic-beta: oauth-2025-04-20", text);
-        Assert.Contains($"\"notes.txt\" (text/plain, 10 bytes): file id {id}", text);
-        Assert.DoesNotContain("Bearer", text);
+        Assert.Empty(f.Owner.Sent);
+        var sent = Assert.Single(f.Cloud.SentWithFiles);
+        Assert.Equal(SessionId, sent.SessionId);
+        Assert.Equal("see attached", sent.Text);
+        var file = Assert.Single(sent.Files);
+        Assert.Equal((id, "notes.txt", "text/plain"), (file.Id, file.Filename, file.MimeType));
         // The id was consumed: sending it again is refused.
         Assert.Equal(HttpStatusCode.BadRequest,
             (await c.PostAsJsonAsync($"/api/hub/sessions/{SessionId}/message", new { text = "again", fileIds = new[] { id } })).StatusCode);
+    }
+
+    [Fact]
+    public async Task Message_WithoutFiles_KeepsTheCliPath()
+    {
+        using var f = new FyrdFactory();
+        Seed(f);
+        var r = await f.CreateClient().PostAsJsonAsync($"/api/hub/sessions/{SessionId}/message", new { text = "plain" });
+        Assert.Equal(HttpStatusCode.NoContent, r.StatusCode);
+        Assert.Equal("plain", Assert.Single(f.Owner.Sent).Text);
+        Assert.Empty(f.Cloud.SentWithFiles);
     }
 
     [Fact]
@@ -1299,7 +1312,24 @@ public class HubApiTests
         var id = await UploadAsync(c);
         Assert.Equal(HttpStatusCode.NoContent,
             (await c.PostAsJsonAsync($"/api/hub/sessions/{SessionId}/message", new { text = "", fileIds = new[] { id } })).StatusCode);
-        Assert.StartsWith("The owner attached a file", Assert.Single(f.Owner.Sent).Text);
+        Assert.Equal("See the attached file.", Assert.Single(f.Cloud.SentWithFiles).Text);
+    }
+
+    [Fact]
+    public async Task Message_FilesRefused_502WithTheReason_NothingFallsBackToTheCli_FilesHandedBack()
+    {
+        using var f = new FyrdFactory();
+        Seed(f);
+        var c = f.CreateClient();
+        var id = await UploadAsync(c);
+        f.Cloud.ThrowOnNextCall(new AttachmentException("The session did not accept the message with its attached files (HTTP 404), so it was not sent."));
+        var r = await c.PostAsJsonAsync($"/api/hub/sessions/{SessionId}/message", new { text = "x", fileIds = new[] { id } });
+        Assert.Equal(HttpStatusCode.BadGateway, r.StatusCode);
+        Assert.Contains("HTTP 404", await r.Content.ReadAsStringAsync());
+        Assert.Empty(f.Owner.Sent);
+        Assert.Empty(f.Cloud.SentWithFiles);
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await c.PostAsJsonAsync($"/api/hub/sessions/{SessionId}/message", new { text = "x", fileIds = new[] { id } })).StatusCode);
     }
 
     [Fact]
@@ -1317,7 +1347,7 @@ public class HubApiTests
     }
 
     [Fact]
-    public async Task Answer_FreeTextWithFiles_AppendsDownloadInstructions()
+    public async Task Answer_FreeTextWithFiles_SendsTheFilesFirst_ThenTheAnswerNamingThem()
     {
         using var f = new FyrdFactory();
         Seed(f, withQuestion: true);
@@ -1325,9 +1355,38 @@ public class HubApiTests
         var id = await UploadAsync(c, "photo.png", "png", "image/png");
         var r = await c.PostAsJsonAsync("/api/hub/questions/q1/answer", new { text = "None of those, see file", fileIds = new[] { id } });
         Assert.Equal(HttpStatusCode.NoContent, r.StatusCode);
+        Assert.Equal(["files", "answer"], f.Cloud.WriteOrder);
+        Assert.Equal(id, Assert.Single(Assert.Single(f.Cloud.SentWithFiles).Files).Id);
         var answer = Assert.Single(f.Cloud.Answered).Answers["Pick a fruit"];
         Assert.StartsWith("None of those, see file\n\n", answer);
-        Assert.Contains($"\"photo.png\" (image/png, 3 bytes): file id {id}", answer);
+        Assert.Contains("\"photo.png\"", answer);
+        Assert.DoesNotContain("v1/files", answer);
+    }
+
+    [Fact]
+    public async Task Answer_FilesRefused_502_AnswerNotSent_QuestionStaysPending_FilesHandedBack()
+    {
+        using var f = new FyrdFactory();
+        Seed(f, withQuestion: true);
+        var c = f.CreateClient();
+        var id = await UploadAsync(c);
+        f.Cloud.ThrowOnNextCall(new AttachmentException("not sent"));
+        var r = await c.PostAsJsonAsync("/api/hub/questions/q1/answer", new { text = "x", fileIds = new[] { id } });
+        Assert.Equal(HttpStatusCode.BadGateway, r.StatusCode);
+        Assert.Empty(f.Cloud.Answered);
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await c.PostAsJsonAsync("/api/hub/questions/q1/answer", new { text = "x", fileIds = new[] { id } })).StatusCode);
+        Assert.Single(f.Cloud.Answered);
+    }
+
+    [Fact]
+    public async Task Answer_WithoutFiles_PostsNoFilesEvent()
+    {
+        using var f = new FyrdFactory();
+        Seed(f, withQuestion: true);
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await f.CreateClient().PostAsJsonAsync("/api/hub/questions/q1/answer", new { choice = "Banana" })).StatusCode);
+        Assert.Empty(f.Cloud.SentWithFiles);
     }
 
     [Fact]
@@ -1381,12 +1440,12 @@ public class HubApiTests
         Seed(f);
         var c = f.CreateClient();
         var id = await UploadAsync(c);
-        f.Owner.Fail = new Fyrd.Core.CloudSessions.OwnerMessageException("cli failed");
+        f.Cloud.ThrowOnNextCall(new Fyrd.Core.CloudSessions.CloudSessionApiException(500, "boom"));
         var url = $"/api/hub/sessions/{SessionId}/message";
         Assert.Equal(HttpStatusCode.BadGateway, (await c.PostAsJsonAsync(url, new { text = "x", fileIds = new[] { id } })).StatusCode);
-        f.Owner.Fail = null;
         Assert.Equal(HttpStatusCode.NoContent, (await c.PostAsJsonAsync(url, new { text = "x", fileIds = new[] { id } })).StatusCode);
-        Assert.Single(f.Owner.Sent);
+        Assert.Single(f.Cloud.SentWithFiles);
+        Assert.Empty(f.Owner.Sent);
     }
 
     [Fact]
@@ -1400,19 +1459,20 @@ public class HubApiTests
         var results = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ => c.PostAsJsonAsync(url, new { text = "x", fileIds = new[] { id } })));
         Assert.Equal(1, results.Count(r => r.StatusCode == HttpStatusCode.NoContent));
         Assert.Equal(5, results.Count(r => r.StatusCode == HttpStatusCode.BadRequest));
-        Assert.Single(f.Owner.Sent);
+        Assert.Single(f.Cloud.SentWithFiles);
     }
 
     [Fact]
-    public async Task Message_TextPlusFileNotesTooLong_400()
+    public async Task Answer_TextPlusFileNoteTooLong_400_NothingSent()
     {
         using var f = new FyrdFactory();
-        Seed(f);
+        Seed(f, withQuestion: true);
         var c = f.CreateClient();
         var id = await UploadAsync(c);
-        var r = await c.PostAsJsonAsync($"/api/hub/sessions/{SessionId}/message", new { text = new string('x', 19_900), fileIds = new[] { id } });
+        var r = await c.PostAsJsonAsync("/api/hub/questions/q1/answer", new { text = new string('x', 19_990), fileIds = new[] { id } });
         Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
-        Assert.Empty(f.Owner.Sent);
+        Assert.Empty(f.Cloud.SentWithFiles);
+        Assert.Empty(f.Cloud.Answered);
     }
 
     [Fact]

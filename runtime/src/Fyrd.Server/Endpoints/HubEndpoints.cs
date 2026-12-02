@@ -119,8 +119,9 @@ internal static partial class HubEndpoints
                 }
             })));
 
-        // An owner-attached file goes to the Files API now (expiring in an hour); its id waits here until the message or
-        // answer that carries it is sent.
+        // An owner-attached file is uploaded to claude.ai now (web UI route, docs/reference/cloud-session-web-api.md); its
+        // file_uuid waits here (up to an hour) until the message or answer that carries it is sent. A refused upload is a
+        // 502 with the reason; the file is never dropped silently.
         group.MapPost("/uploads", (HttpRequest request, IFiles files, UploadStore uploads, CancellationToken ct) =>
             Cloud(async () =>
             {
@@ -145,7 +146,7 @@ internal static partial class HubEndpoints
                 return Results.Ok(new { id = uploaded.Id, name = uploaded.Filename, mimeType = uploaded.MimeType, size = uploaded.SizeBytes });
             }));
 
-        // Removing a chip in the console forgets the id (the file itself expires on its own).
+        // Removing a chip in the console forgets the id (the uploaded file stays on claude.ai; Fyrd cannot delete it).
         group.MapDelete("/uploads/{fileId}", (string fileId, UploadStore uploads) =>
         {
             uploads.Forget(fileId);
@@ -163,7 +164,7 @@ internal static partial class HubEndpoints
             return Results.NoContent();
         }));
 
-        group.MapPost("/sessions/{id}/message", (string id, TextBody? body, HubState state, IOwnerMessages owner, UploadStore uploads, NotificationDismissals dismissals, CancellationToken ct) =>
+        group.MapPost("/sessions/{id}/message", (string id, TextBody? body, HubState state, IOwnerMessages owner, ICloudSessions cloud, UploadStore uploads, NotificationDismissals dismissals, CancellationToken ct) =>
             InHub(id, state, () =>
             {
                 if (BlockedError(id, state) is { } blocked) return Task.FromResult(blocked);
@@ -171,8 +172,7 @@ internal static partial class HubEndpoints
                 // With files the text may be empty (the files are the message); without them it is required.
                 if (files.Count == 0 || !string.IsNullOrWhiteSpace(body?.Text))
                     if (TextError(body?.Text) is { } error) return Task.FromResult(error);
-                var message = Attachments.Append(body?.Text?.Trim() ?? "", files);
-                if (message.Length > MaxText) return Task.FromResult(Bad($"Text and attachment notes are longer than {MaxText} characters."));
+                var message = Attachments.MessageText(body?.Text ?? "", files);
                 return Cloud(async () =>
                 {
                     // Taking the ids and sending are separate steps so a failed send hands the files back for a retry.
@@ -180,7 +180,9 @@ internal static partial class HubEndpoints
                         return Bad("An attached file was already sent or has expired — attach it again.");
                     try
                     {
-                        await owner.SendAsync(id, message, ct);
+                        // Without files the owner's CLI sends it (so it reads as theirs); with files it must go over HTTP.
+                        if (claim.Files.Count == 0) await owner.SendAsync(id, message, ct);
+                        else await cloud.SendWithFilesAsync(id, message, claim.Files, ct);
                     }
                     catch (Exception e) when (e is not OperationCanceledException)
                     {
@@ -365,29 +367,41 @@ internal static partial class HubEndpoints
                 return Task.FromResult(Bad($"Text is longer than {MaxText} characters."));
 
             // One can_use_tool request can carry several questions; it gets exactly one control_response with all answers.
-            var answer = hasChoice ? body!.Choice! : Attachments.Append(body?.Text?.Trim() ?? "", files);
+            var answer = hasChoice ? body!.Choice! : Attachments.AnswerText(body?.Text ?? "", files);
             if (answer.Length > MaxText)
                 return Task.FromResult(Bad($"Text and attachment notes are longer than {MaxText} characters."));
 
-            // The files are taken now (recorded in the answer text), so they cannot be reused by a later request; they
-            // go back to the store if this answer turns out not to be accepted or its send fails.
+            // The files are taken now, so they cannot be reused by a later request; they go back to the store if this
+            // answer turns out not to be accepted or a send fails (a retry then posts the files again).
             if (uploads.TryClaim(body?.FileIds ?? []) is not { } fileClaim)
                 return Task.FromResult(Bad("An attached file was already sent or has expired — attach it again."));
-            var progress = state.RecordAnswer(q.Id, answer);
-            if (!progress.Pending)
-            {
-                fileClaim.Restore();
-                return Task.FromResult(Results.Problem(NotPending, statusCode: StatusCodes.Status409Conflict));
-            }
-            if (!progress.Ready)
-                return Task.FromResult(Results.Json(new { waitingFor = progress.WaitingFor }, statusCode: StatusCodes.Status202Accepted));
-            if (!state.TryClaim(q.RequestId, q.SessionId))
-            {
-                fileClaim.Restore();
-                return Task.FromResult(Results.Problem(NotPending, statusCode: StatusCodes.Status409Conflict));
-            }
             return Cloud(async () =>
             {
+                // An answer is a control_response, which cannot carry files: they go first, in a user event of their own
+                // (also for an answer that only completes part of the request). Unverified: how a session that is waiting
+                // on this question treats a user event that arrives before its answer.
+                if (files.Count > 0)
+                {
+                    try { await cloud.SendWithFilesAsync(q.SessionId, Attachments.AnswerFilesMessage, files, ct); }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        fileClaim.Restore();
+                        throw;
+                    }
+                }
+                var progress = state.RecordAnswer(q.Id, answer);
+                if (!progress.Pending)
+                {
+                    fileClaim.Restore();
+                    return Results.Problem(NotPending, statusCode: StatusCodes.Status409Conflict);
+                }
+                if (!progress.Ready)
+                    return Results.Json(new { waitingFor = progress.WaitingFor }, statusCode: StatusCodes.Status202Accepted);
+                if (!state.TryClaim(q.RequestId, q.SessionId))
+                {
+                    fileClaim.Restore();
+                    return Results.Problem(NotPending, statusCode: StatusCodes.Status409Conflict);
+                }
                 try
                 {
                     await cloud.AnswerQuestionAsync(q.SessionId, q, progress.Answers!, ct);
@@ -760,7 +774,7 @@ internal static partial class HubEndpoints
         {
             return Results.Problem("Signed out of Claude — run `claude auth login`", statusCode: StatusCodes.Status502BadGateway);
         }
-        catch (Exception e) when (e is CloudSessionApiException or HttpRequestException or OwnerMessageException)
+        catch (Exception e) when (e is CloudSessionApiException or HttpRequestException or OwnerMessageException or AttachmentException)
         {
             return Results.Problem(e.Message, statusCode: StatusCodes.Status502BadGateway);
         }

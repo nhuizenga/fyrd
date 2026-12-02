@@ -22,6 +22,14 @@ public interface ICloudSessions
         string sessionId, Hub.HubQuestion question, IReadOnlyDictionary<string, string> answers, CancellationToken ct = default);
 
     /// <summary>
+    /// Posts one user event that lists <paramref name="files"/> (already uploaded, see <see cref="IFiles"/>) in
+    /// <c>file_attachments</c>, the web UI's route (docs/reference/cloud-session-web-api.md). The only message Fyrd posts
+    /// over HTTP: it is for messages with attachments, which the CLI send in <see cref="IOwnerMessages"/> cannot carry.
+    /// Throws <see cref="AttachmentException"/> when the session does not accept it.
+    /// </summary>
+    Task SendWithFilesAsync(string sessionId, string text, IReadOnlyList<UploadedFile> files, CancellationToken ct = default);
+
+    /// <summary>
     /// Opens one connection to the session's live event stream and yields its saved (<c>client_event</c>) events,
     /// starting after <paramref name="afterSequence"/> (or from the first event). Completes when the server closes the
     /// stream, which it may do on purpose; the caller reopens from the last sequence it saw.

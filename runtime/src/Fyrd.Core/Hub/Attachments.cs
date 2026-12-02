@@ -4,40 +4,46 @@ using Fyrd.Core.CloudSessions;
 
 namespace Fyrd.Core.Hub;
 
-/// <summary>Turns attached files into the plain-text instructions that tell the session to download them.</summary>
+/// <summary>
+/// The text that goes with attached files. The files themselves travel as <c>file_attachments</c> of a user event
+/// (<see cref="ICloudSessions.SendWithFilesAsync"/>); the session finds them under <c>/root/.claude/uploads/</c>, so
+/// nothing here tells it to download anything and no credential is ever written into the text.
+/// </summary>
 public static class Attachments
 {
-    /// <summary>
-    /// <paramref name="text"/> followed by one block naming each file and how to fetch it. Files are not scoped to the
-    /// session, so the session must be told explicitly. No credential is ever written into the text.
-    /// </summary>
-    public static string Append(string text, IReadOnlyList<UploadedFile> files)
+    /// <summary>The message text: the owner's own, or a pointer to the files when the files are the whole message.</summary>
+    public static string MessageText(string text, IReadOnlyList<UploadedFile> files)
     {
-        if (files.Count == 0) return text;
-        var sb = new StringBuilder(text.TrimEnd());
-        if (sb.Length > 0) sb.Append("\n\n");
-        sb.Append("The owner attached ").Append(files.Count == 1 ? "a file" : $"{files.Count} files")
-          .Append(" to this message. Download each one before you read it: ").Append(FilesApi.DownloadRequest)
-          .Append(", authenticated with your own Anthropic credentials. Files are deleted about an hour after upload.");
-        foreach (var f in files)
-        {
-            sb.Append("\n- \"").Append(SafeName(f.Filename)).Append("\" (").Append(SafeMime(f.MimeType)).Append(", ")
-              .Append(Size(f.SizeBytes)).Append("): file id ").Append(f.Id);
-        }
-        return sb.ToString();
+        var t = text.Trim();
+        return t.Length > 0 || files.Count == 0 ? t : files.Count == 1 ? "See the attached file." : "See the attached files.";
     }
 
-    private static string SafeName(string name)
+    /// <summary>The user event posted just before an answer to a question, which carries that answer's files.</summary>
+    public const string AnswerFilesMessage =
+        "The owner attached these files to their answer to your pending question; the answer itself follows.";
+
+    /// <summary>An answer's text with a note naming the files that were sent in the message before it.</summary>
+    public static string AnswerText(string text, IReadOnlyList<UploadedFile> files)
     {
-        // Names reach the agent as text, so drop anything that could end the quoted name or hide/reorder it: control,
-        // format (bidi overrides, zero-width), line/paragraph separators, unassigned and private-use characters.
+        var t = text.Trim();
+        if (files.Count == 0) return t;
+        var names = string.Join(", ", files.Select(f => "\"" + SafeName(f.Filename) + "\""));
+        var note = $"(Attached with this answer, in the message just before it: {names}.)";
+        return t.Length == 0 ? note : t + "\n\n" + note;
+    }
+
+    /// <summary>A file name made safe to show an agent: it ends up in a quoted name and in a path under the uploads folder.</summary>
+    public static string SafeName(string name)
+    {
+        // Drop anything that could end the quoted name or hide/reorder it: control, format (bidi overrides,
+        // zero-width), line/paragraph separators, unassigned and private-use characters.
         var sb = new StringBuilder();
         foreach (var r in name.EnumerateRunes())
         {
             if (Rune.GetUnicodeCategory(r) is UnicodeCategory.Control or UnicodeCategory.Format or UnicodeCategory.LineSeparator
                 or UnicodeCategory.ParagraphSeparator or UnicodeCategory.OtherNotAssigned or UnicodeCategory.PrivateUse
                 or UnicodeCategory.Surrogate) continue;
-            if (r.Value is '`' or '"' or '\'' or '<' or '>' or '\\') continue;
+            if (r.Value is '`' or '"' or '\'' or '<' or '>' or '\\' or '/') continue;
             sb.Append(r.ToString());
         }
         var clean = sb.ToString().Trim();
@@ -45,9 +51,6 @@ public static class Attachments
         return clean.Length == 0 ? "file" : clean;
     }
 
-    private static string SafeMime(string mime) =>
+    public static string SafeMime(string mime) =>
         mime.Length <= 100 && mime.All(c => char.IsAsciiLetterOrDigit(c) || c is '/' or '.' or '+' or '-') ? mime : "application/octet-stream";
-
-    private static string Size(long bytes) =>
-        bytes >= 1024 * 1024 ? $"{bytes / 1024.0 / 1024.0:0.#} MB" : bytes >= 1024 ? $"{bytes / 1024.0:0.#} KB" : $"{bytes} bytes";
 }

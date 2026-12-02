@@ -3,15 +3,15 @@ using Fyrd.Core.CloudSessions;
 namespace Fyrd.Core.Hub;
 
 /// <summary>
-/// The Files API ids of files the owner has attached but not yet sent. In memory only (never written to disk), and an
-/// id is forgotten after <see cref="Ttl"/>, matching the hour the file itself lives. Only ids Fyrd uploaded are
-/// accepted back, so a request cannot make Fyrd point a session at an arbitrary file id. The number and total size
-/// of waiting files is capped so nothing can pile up in the owner's Files API storage; <see cref="HasRoom"/> is a soft
-/// check made before an upload (two uploads racing may overshoot it slightly).
+/// The claude.ai file ids (<c>file_uuid</c>) of files the owner has attached but not yet sent. In memory only (never
+/// written to disk), and an id is forgotten after <see cref="Ttl"/>, a bound Fyrd sets because how long claude.ai keeps
+/// an upload is unverified. Only ids Fyrd uploaded are accepted back, so a request cannot make Fyrd point a session at an
+/// arbitrary file id. The number and total size of waiting files is capped so nothing can pile up in the owner's claude.ai
+/// uploads; <see cref="HasRoom"/> is a soft check made before an upload (two uploads racing may overshoot it slightly).
 /// </summary>
 public sealed class UploadStore(TimeProvider time)
 {
-    public static readonly TimeSpan Ttl = TimeSpan.FromSeconds(FilesApi.ExpiresInSeconds);
+    public static readonly TimeSpan Ttl = TimeSpan.FromHours(1);
     public const int MaxFiles = 10;
     public const long MaxBytes = 25L * 1024 * 1024;
     public const int MaxOutstandingFiles = 50;

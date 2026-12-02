@@ -16,6 +16,7 @@ public sealed class FakeFiles : IFiles
         using var ms = new MemoryStream();
         await content.CopyToAsync(ms, ct);
         Uploads.Add((fileName, mimeType, ms.Length));
-        return new UploadedFile($"file_{++_n}", fileName, mimeType ?? "application/octet-stream", ms.Length, null);
+        var mime = mimeType ?? "application/octet-stream";
+        return new UploadedFile($"00000000-0000-4000-8000-{++_n:D12}", fileName, mime, ms.Length, mime.StartsWith("image/"));
     }
 }

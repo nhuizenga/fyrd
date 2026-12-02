@@ -95,6 +95,24 @@ So the pattern is `/root/.claude/uploads/<per-session folder uuid>/<first 8 hex 
 
 The second message was sent after the session had been idle for about 10 minutes. The UI showed "Connecting" and the reply took about 5 minutes. It finished while the page still showed "running"; a page reload displayed the reply.
 
+## How Fyrd uses this
+
+Files the owner attaches in the console go this way (and only this way). Anthropic's documentation says files uploaded to the Files API (`POST /v1/files`) cannot be downloaded, so a session could never fetch them and Fyrd does not use it.
+
+- **Upload.** When the owner picks a file, `POST /api/hub/uploads` posts it to `https://claude.ai/api/<orgUuid>/upload` (`ClaudeWebUploads`). The org uuid is the one in `~/.claude.json`, and must be a uuid. The `file_uuid` in the response is held in memory for up to an hour (Fyrd's own bound; the retention on claude.ai is unverified) until the message or answer is sent.
+- **Send.** A message with files goes to `POST /v1/code/sessions/cse_<id>/events` as the user event above (`ICloudSessions.SendWithFilesAsync`), with `file_attachments` filled from the uploads. A message without files keeps the CLI send (`claude -p --cloud`).
+- **Answers.** A question's answer is a `control_response`, which cannot carry files. An answer with files first posts a user event with the files, then the answer, whose text names the files.
+- **Refusals are errors.** A refused upload or event is a 502 with the reason, shown to the owner. The file is never dropped and there is no fallback (neither to another upload route nor to telling the session to download it). The files are handed back so the owner can retry.
+- **Auth, in one place** (`WebUploadAuth`). The default is `Authorization: Bearer <the Claude Code OAuth token>`. If claude.ai refuses it, set `FYRD_CLAUDE_WEB_AUTH=cookie` and `FYRD_CLAUDE_WEB_COOKIE` to the `Cookie` header value of a signed-in claude.ai browser session (the one the capture used). Fyrd reads no browser cookies itself, never logs the value and does not store it. Any other `FYRD_CLAUDE_WEB_AUTH` value, or cookie mode without a cookie, fails the upload instead of falling back to the token. The event post always uses the OAuth token, like Fyrd's other `/v1/code` calls.
+
+Assumptions no one has verified (Fyrd was built without a live call):
+
+- The upload endpoint accepts the OAuth bearer token (the capture used cookies).
+- The route and the `file_attachments` shape stay as captured; they are undocumented.
+- A user event posted over HTTP is read by the session as a peer's message ("Another Claude session sent a message", see `docs/superpowers/spikes/2026-11-02-owner-turn-probe.md`), not as the owner's turn, because only the CLI stamps its client platform. Messages with files therefore reach the session wrapped as a peer's.
+- A session waiting on a question accepts the files event that arrives before its answer.
+- The `file_attachments` event post is accepted with the OAuth token. Fyrd's other `/v1/code` calls use it, but the capture was made with cookies.
+
 ## Other things the capture showed
 
 - **Session paths.** The web UI creates sessions with `POST /v1/code/sessions`, not `/v1/sessions`. The body is `{title, tags, environment_id, events, config: {append_system_prompt, model, effort_level, sources, outcomes}}`. Fyrd's design doc lists `session_context` where the UI sends `config`. Fyrd's client may be using an older alias.

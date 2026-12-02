@@ -7,9 +7,11 @@ using System.Text.RegularExpressions;
 namespace Fyrd.Core.CloudSessions;
 
 /// <summary>
-/// Sends a message to a cloud session as the owner's turn. Every message Fyrd sends directly to a session goes through
-/// here (typed turns, prompts, notices, relayed answers): the cloud HTTP API's message post is read as a peer's and
-/// running sessions reject it, so <see cref="ICloudSessions"/> has no send method.
+/// Sends a message to a cloud session as the owner's turn. Every message without attachments that Fyrd sends directly to
+/// a session goes through here (typed turns, prompts, notices, relayed answers): the cloud HTTP API's message post is
+/// read as a peer's and running sessions reject it. The one exception is a message with attached files, which the CLI
+/// cannot carry: <see cref="ICloudSessions.SendWithFilesAsync"/> posts it over HTTP (by the owner's decision), so the
+/// session reads it as a peer's message.
 /// </summary>
 public interface IOwnerMessages
 {

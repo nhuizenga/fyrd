@@ -12,7 +12,7 @@ export interface Attachment {
   name: string;
   size: number;
   status: "uploading" | "ready" | "error";
-  /** The Files API id once uploaded. */
+  /** The claude.ai file id once uploaded. */
   id?: string;
   error?: string;
 }

@@ -194,11 +194,26 @@ public sealed class FakeCloudSessions : ICloudSessions
         return Task.CompletedTask;
     }
 
+    /// <summary>Every <see cref="SendWithFilesAsync"/> call, in order.</summary>
+    public List<(string SessionId, string Text, IReadOnlyList<UploadedFile> Files)> SentWithFiles { get; } = [];
+
+    /// <summary>Every write (a files send or an answer) in the order it happened, as "files" or "answer".</summary>
+    public List<string> WriteOrder { get; } = [];
+
+    public Task SendWithFilesAsync(string sessionId, string text, IReadOnlyList<UploadedFile> files, CancellationToken ct = default)
+    {
+        MaybeThrow();
+        SentWithFiles.Add((sessionId, text, files));
+        WriteOrder.Add("files");
+        return Task.CompletedTask;
+    }
+
     public Task AnswerQuestionAsync(
         string sessionId, Fyrd.Core.Hub.HubQuestion question, IReadOnlyDictionary<string, string> answers, CancellationToken ct = default)
     {
         MaybeThrow();
         Answered.Add((sessionId, question, answers));
+        WriteOrder.Add("answer");
         return Task.CompletedTask;
     }
 
