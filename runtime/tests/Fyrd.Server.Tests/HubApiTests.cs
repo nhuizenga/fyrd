@@ -1543,7 +1543,7 @@ public class HubApiTests
         Assert.Equal(["files"], f.Cloud.WriteOrder);
         Assert.Empty(f.Cloud.Answered);
 
-        // The retry succeeds with the same file; it is posted again (accepted duplicate files event).
+        // The retry succeeds with the same file; delivered files are skipped on a retry, so the files event is not posted twice.
         Assert.Equal(HttpStatusCode.NoContent,
             (await c.PostAsJsonAsync("/api/hub/questions/q2/answer", new { text = "blue", fileIds = new[] { second } })).StatusCode);
         Assert.Single(f.Cloud.Answered);
@@ -1562,7 +1562,10 @@ public class HubApiTests
         Assert.Equal(HttpStatusCode.BadGateway,
             (await c.PostAsJsonAsync("/api/hub/questions/q1/answer", new { text = "x", fileIds = new[] { id } })).StatusCode);
         Assert.Empty(f.Cloud.Answered);
-        // Not claimed: the question is still shown and a plain answer goes through (the file stays spent: it may have been delivered).
+        // The file stays spent after a timeout (it may have been delivered): posting it again is refused.
+        Assert.Equal(HttpStatusCode.BadRequest,
+            (await c.PostAsJsonAsync("/api/hub/questions/q1/answer", new { text = "x", fileIds = new[] { id } })).StatusCode);
+        // Not claimed: the question is still shown and a plain answer goes through.
         Assert.Equal(HttpStatusCode.NoContent,
             (await c.PostAsJsonAsync("/api/hub/questions/q1/answer", new { text = "x" })).StatusCode);
         Assert.Single(f.Cloud.Answered);
@@ -1611,6 +1614,26 @@ public class HubApiTests
         // The file went back to the store: it can still be attached.
         Assert.Equal(HttpStatusCode.NoContent,
             (await c.PostAsJsonAsync($"/api/hub/sessions/{SessionId}/message", new { text = "x", fileIds = new[] { first } })).StatusCode);
+    }
+
+    [Fact]
+    public async Task Answer_ReadyAnswerFilesSendFails_StaleAnswerForgotten_ReAnsweredSiblingDoesNotMentionFiles()
+    {
+        using var f = new FyrdFactory();
+        var state = f.Services.GetRequiredService<HubState>();
+        state.Publish([View()], [Sibling("q1", "Pick a fruit"), Sibling("q2", "Pick a colour")]);
+        var c = f.CreateClient();
+        var file = await UploadAsync(c, "one.txt");
+        Assert.Equal(HttpStatusCode.Accepted, (await c.PostAsJsonAsync("/api/hub/questions/q1/answer", new { text = "red" })).StatusCode);
+        f.Cloud.ThrowOnNextCall(new Fyrd.Core.CloudSessions.CloudSessionApiException(500, "boom"));
+        Assert.Equal(HttpStatusCode.BadGateway,
+            (await c.PostAsJsonAsync("/api/hub/questions/q2/answer", new { text = "blue", fileIds = new[] { file } })).StatusCode);
+        // q2's answer (with its "Attached" note) must not stay recorded: re-answering q1 leaves q2 waiting.
+        Assert.Equal(HttpStatusCode.Accepted, (await c.PostAsJsonAsync("/api/hub/questions/q1/answer", new { text = "green" })).StatusCode);
+        Assert.Empty(f.Cloud.Answered);
+        Assert.Equal(HttpStatusCode.NoContent, (await c.PostAsJsonAsync("/api/hub/questions/q2/answer", new { text = "blue" })).StatusCode);
+        var answers = Assert.Single(f.Cloud.Answered).Answers;
+        Assert.All(answers.Values, v => Assert.DoesNotContain("Attached", v));
     }
 
     [Fact]

@@ -382,7 +382,7 @@ internal static partial class HubEndpoints
                 return Task.FromResult(Bad($"Text and attachment notes are longer than {MaxText} characters."));
 
             // The files are taken now, so they cannot be reused by a later request; they go back to the store if this
-            // answer turns out not to be accepted or a send fails (a retry then posts the files again).
+            // answer turns out not to be accepted or a send fails (a retry skips files already delivered; a cancelled or timed-out send keeps its files spent).
             if (uploads.TryClaim(body?.FileIds ?? []) is not { } fileClaim)
                 return Task.FromResult(Bad("An attached file was already sent or has expired — attach it again."));
             return Cloud(async () =>
