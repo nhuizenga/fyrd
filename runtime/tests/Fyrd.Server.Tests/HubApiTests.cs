@@ -1491,13 +1491,63 @@ public class HubApiTests
         Assert.Equal(HttpStatusCode.BadRequest,
             (await c.PostAsJsonAsync("/api/hub/questions/q2/answer", new { text = "again", fileIds = new[] { first } })).StatusCode);
 
-        // The final send fails: its own file is handed back so the owner can retry; the earlier answer stays recorded.
+        // The files event fails (the throw lands on the first cloud call): the file is handed back so the owner can retry; the earlier answer stays recorded.
         f.Cloud.ThrowOnNextCall(new Fyrd.Core.CloudSessions.CloudSessionApiException(500, "boom"));
         Assert.Equal(HttpStatusCode.BadGateway,
             (await c.PostAsJsonAsync("/api/hub/questions/q2/answer", new { text = "blue", fileIds = new[] { second } })).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent,
             (await c.PostAsJsonAsync("/api/hub/questions/q2/answer", new { text = "blue", fileIds = new[] { second } })).StatusCode);
         Assert.Single(f.Cloud.Answered);
+    }
+
+    [Fact]
+    public async Task Answer_TwoQuestionRequest_AnswerSendFailsAfterFilesPosted_FilesRestoredAndRetryWorks()
+    {
+        using var f = new FyrdFactory();
+        var state = f.Services.GetRequiredService<HubState>();
+        state.Publish([View()], [Sibling("q1", "Pick a fruit"), Sibling("q2", "Pick a colour")]);
+        var c = f.CreateClient();
+        var second = await UploadAsync(c, "two.txt");
+        Assert.Equal(HttpStatusCode.Accepted,
+            (await c.PostAsJsonAsync("/api/hub/questions/q1/answer", new { text = "red" })).StatusCode);
+
+        // The files event goes through, then the answer send fails: the files go back, the claim is released.
+        f.Cloud.SkipCalls(1);
+        f.Cloud.ThrowOnNextCall(new Fyrd.Core.CloudSessions.CloudSessionApiException(500, "boom"));
+        Assert.Equal(HttpStatusCode.BadGateway,
+            (await c.PostAsJsonAsync("/api/hub/questions/q2/answer", new { text = "blue", fileIds = new[] { second } })).StatusCode);
+        Assert.Equal(["files"], f.Cloud.WriteOrder);
+        Assert.Empty(f.Cloud.Answered);
+
+        // The retry succeeds with the same file; it is posted again (accepted duplicate files event).
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await c.PostAsJsonAsync("/api/hub/questions/q2/answer", new { text = "blue", fileIds = new[] { second } })).StatusCode);
+        Assert.Single(f.Cloud.Answered);
+        Assert.Equal(["files", "files", "answer"], f.Cloud.WriteOrder);
+        Assert.Equal(2, f.Cloud.SentWithFiles.Count);
+    }
+
+    [Fact]
+    public async Task Answer_WithFiles_RequestAlreadyClaimed_409_NoFilesEventPosted_FilesKept()
+    {
+        using var f = new FyrdFactory();
+        Seed(f, withQuestion: true);
+        var state = f.Services.GetRequiredService<HubState>();
+        var c = f.CreateClient();
+        var id = await UploadAsync(c);
+        Assert.True(state.TryClaim(Question().RequestId)); // another answer is already in flight
+
+        var r = await c.PostAsJsonAsync("/api/hub/questions/q1/answer", new { text = "see file", fileIds = new[] { id } });
+        Assert.Equal(HttpStatusCode.Conflict, r.StatusCode);
+        Assert.Empty(f.Cloud.SentWithFiles);
+        Assert.Empty(f.Cloud.WriteOrder);
+        Assert.Empty(f.Cloud.Answered);
+
+        // The file went back to the store: once the claim ends, the same file can still be sent.
+        state.Release(Question().RequestId);
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await c.PostAsJsonAsync("/api/hub/questions/q1/answer", new { text = "see file", fileIds = new[] { id } })).StatusCode);
+        Assert.Single(f.Cloud.SentWithFiles);
     }
 
     [Fact]

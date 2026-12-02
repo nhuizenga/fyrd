@@ -377,31 +377,40 @@ internal static partial class HubEndpoints
                 return Task.FromResult(Bad("An attached file was already sent or has expired — attach it again."));
             return Cloud(async () =>
             {
-                // An answer is a control_response, which cannot carry files: they go first, in a user event of their own
-                // (also for an answer that only completes part of the request). Unverified: how a session that is waiting
-                // on this question treats a user event that arrives before its answer.
-                if (files.Count > 0)
-                {
-                    try { await cloud.SendWithFilesAsync(q.SessionId, Attachments.AnswerFilesMessage, files, ct); }
-                    catch (Exception e) when (e is not OperationCanceledException)
-                    {
-                        fileClaim.Restore();
-                        throw;
-                    }
-                }
+                // Same order as without files: record, Pending and claim checks all run before any cloud call, so a
+                // double submit or an answer given elsewhere (a 409) never posts a files event.
                 var progress = state.RecordAnswer(q.Id, answer);
                 if (!progress.Pending)
                 {
                     fileClaim.Restore();
                     return Results.Problem(NotPending, statusCode: StatusCodes.Status409Conflict);
                 }
+                // An answer is a control_response, which cannot carry files: they go first, in a user event of their own.
+                // Decision: an answer that only completes part of the request (not Ready) posts its files right away, after
+                // the Pending check, rather than holding them until the final answer; their claim is spent either way.
+                // Unverified: how a session that is waiting on this question treats a user event that arrives before its answer.
+                var claimed = false;
+                if (progress.Ready)
+                {
+                    if (!state.TryClaim(q.RequestId, q.SessionId))
+                    {
+                        fileClaim.Restore();
+                        return Results.Problem(NotPending, statusCode: StatusCodes.Status409Conflict);
+                    }
+                    claimed = true;
+                }
+                if (files.Count > 0)
+                {
+                    try { await cloud.SendWithFilesAsync(q.SessionId, Attachments.AnswerFilesMessage, files, ct); }
+                    catch (Exception e) when (e is not OperationCanceledException)
+                    {
+                        if (claimed) state.Release(q.RequestId);
+                        fileClaim.Restore();
+                        throw;
+                    }
+                }
                 if (!progress.Ready)
                     return Results.Json(new { waitingFor = progress.WaitingFor }, statusCode: StatusCodes.Status202Accepted);
-                if (!state.TryClaim(q.RequestId, q.SessionId))
-                {
-                    fileClaim.Restore();
-                    return Results.Problem(NotPending, statusCode: StatusCodes.Status409Conflict);
-                }
                 try
                 {
                     await cloud.AnswerQuestionAsync(q.SessionId, q, progress.Answers!, ct);
