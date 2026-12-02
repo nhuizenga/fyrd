@@ -47,6 +47,8 @@ public sealed class HubStateTests
         s.Publish([], [Q("q1", "r1", "First?")]);
         s.MarkFilesDelivered("r1", "q1", ["f1"]);
         Assert.True(s.AreFilesDelivered("r1", "q1", ["f1"]));
+        s.Publish([], [Q("q1", "r1", "First?")]); // still listed: the mark stays
+        Assert.True(s.AreFilesDelivered("r1", "q1", ["f1"]));
         s.Publish([], []);
         Assert.False(s.AreFilesDelivered("r1", "q1", ["f1"]));
     }
