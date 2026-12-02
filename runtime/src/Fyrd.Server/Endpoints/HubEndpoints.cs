@@ -396,9 +396,10 @@ internal static partial class HubEndpoints
                     return Results.Problem(NotPending, statusCode: StatusCodes.Status409Conflict);
                 }
                 // An answer is a control_response, which cannot carry files: they go first, in a user event of their own.
-                // Decision: an answer that only completes part of the request (not Ready) posts its files right away, after
+                // Decision (owner, 2026-12-02): an answer that only completes part of the request (not Ready) posts its files right away, after
                 // the Pending check, rather than holding them until the final answer; their claim is spent either way.
-                // Unverified: how a session that is waiting on this question treats a user event that arrives before its answer.
+                // This files event is an attachment event, covered by the owner's exception (2026-12-02) to "no relaying text as user events".
+                // Unverified live: how a session that is waiting on this question treats a user event that arrives before its answer.
                 var claimed = false;
                 if (progress.Ready)
                 {

@@ -65,23 +65,26 @@ Controller-spawned Builder. The server stamps it `client_platform: claude_code_s
 `demoting unwrapped inbound message to peer origin: client_platform=(absent)`). Running the real CLI is the owner's
 client sending the turn, not spoofing. Setting the header on Fyrd's own HTTP calls would be spoofing, and stays ruled out.
 
-## Decision: attachments go as an HTTP user event (2026-12-02), conflict open
+## Decision: attachments go as an HTTP user event (2026-12-02), allowed as an exception
 
 The owner decided on 2026-12-02 to send attached files through the claude.ai web upload route and an HTTP user event with
 `file_attachments` (PR #88; `docs/reference/cloud-session-web-api.md`), because the CLI cannot carry attachments and the
-Files API cannot download uploads (a session got a 404). That is all the owner decided.
-
+Files API cannot download uploads (a session got a 404). 
 This route conflicts with the recorded rule "no relaying text as user events" (the Finding of 2026-11-02 above and its
 Reading-the-results row): it posts the owner's text, or "The owner attached these files…", as an HTTP user event, which the
-harness wraps as a peer message. The owner has not approved an exception, and the conflict awaits the owner's decision:
-either the route stands as an exception for messages and answers that carry files, or the design changes.
+harness wraps as a peer message. **The owner decided on 2026-12-02 that this is an allowed exception to that rule, for
+attachment events only**: a `file_attachments` user event, and the files event posted before an answer's `control_response`.
+Everything else stays as the rule says. The live behaviour is still unverified (see below).
 
-Scope: only a typed message with files (`ICloudSessions.SendWithFilesAsync`) and the files event that precedes an answer with
-files use this route. Typed messages, prompts and notices without files keep the CLI route. An answer to a question is a
+Scope (the exception covers exactly this): only a typed message with files (`ICloudSessions.SendWithFilesAsync`) and the files event that precedes an answer with
+files use this route. Typed messages, prompts and notices without files keep the CLI route, unchanged by this exception. An answer to a question is a
 `control_response` that `CloudSessionClient.AnswerQuestionAsync` posts over HTTP, as before this PR. The upload and the event
 send no CLI identity: neither sets the `anthropic-client-platform` header (no `client_platform` stamp) or any other client-identity header.
 
 Consequences, expected from the findings above and not confirmed: such a message arrives wrapped as a peer message, so it
 reads as a request from a peer and cannot carry an approval. Unverified live: nothing in this repo has run it against a real
 session, including whether a session that is mid-turn or blocked on a question accepts the event or drops it. The owner's
-live check is listed in the PR under "Before merge"; record its result here.
+live check is listed in the PR under "Before merge"; record its result here. Nothing here claims a live result.
+
+The owner also decided on 2026-12-02 that a partial answer's files are posted right away, and that the claude.ai cookie
+(`FYRD_CLAUDE_WEB_COOKIE`) stays an environment variable.

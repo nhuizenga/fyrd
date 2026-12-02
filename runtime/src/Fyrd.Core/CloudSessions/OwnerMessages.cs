@@ -11,8 +11,8 @@ namespace Fyrd.Core.CloudSessions;
 /// that Fyrd sends directly to a session goes through here: the cloud HTTP API's message post is read as a peer's and
 /// running sessions reject it. A message with attached files cannot go this way (the CLI cannot carry them):
 /// <see cref="ICloudSessions.SendWithFilesAsync"/> posts it over HTTP, so the session reads it as a peer's message. That
-/// route conflicts with the recorded rule "no relaying text as user events" and awaits the owner's decision
-/// (docs/superpowers/spikes/2026-11-02-owner-turn-probe.md). An answer to a question is not sent here: it is a
+/// route conflicts with the recorded rule "no relaying text as user events" (docs/superpowers/spikes/2026-11-02-owner-turn-probe.md):
+/// exception allowed by the owner on 2026-12-02 for attachment events only; live behaviour still unverified. An answer to a question is not sent here: it is a
 /// <c>control_response</c> that <see cref="ICloudSessions.AnswerQuestionAsync"/> posts over HTTP.
 /// </summary>
 public interface IOwnerMessages
