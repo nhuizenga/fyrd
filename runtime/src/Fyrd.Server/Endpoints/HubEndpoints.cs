@@ -144,10 +144,12 @@ internal static partial class HubEndpoints
                 var uploaded = await files.UploadAsync(content, Path.GetFileName(file.FileName), file.ContentType, ct);
                 // What claude.ai echoes is not trusted: the name and type are made safe and the size is clamped before they are
                 // stored or shown (they later reach the session in file_attachments and the answer note).
+                var safeMime = Attachments.SafeMime(uploaded.MimeType);
                 uploaded = uploaded with
                 {
                     Filename = Attachments.SafeName(uploaded.Filename),
-                    MimeType = Attachments.SafeMime(uploaded.MimeType),
+                    MimeType = safeMime,
+                    IsImage = safeMime.StartsWith("image/", StringComparison.OrdinalIgnoreCase),
                     SizeBytes = Math.Clamp(uploaded.SizeBytes, 0, UploadStore.MaxBytes),
                 };
                 uploads.Add(uploaded);
@@ -407,15 +409,21 @@ internal static partial class HubEndpoints
                     }
                     claimed = true;
                 }
-                if (files.Count > 0)
+                var fileIds = files.Select(x => x.Id).ToList();
+                if (files.Count > 0 && !state.AreFilesDelivered(q.RequestId, q.Id, fileIds))
                 {
                     try { await cloud.SendWithFilesAsync(q.SessionId, Attachments.AnswerFilesMessage, files, ct); }
-                    catch (Exception e) when (e is not OperationCanceledException)
+                    catch (Exception e)
                     {
+                        // Nothing was answered: forget the recorded answer (its note says files were attached) and free the
+                        // request, whatever the failure (a timeout or an abort included). The files go back unless the call
+                        // was cancelled or timed out, when the event may still have been delivered and they stay spent.
+                        state.ForgetAnswer(q.RequestId, q.Id);
                         if (claimed) state.Release(q.RequestId);
-                        fileClaim.Restore();
+                        if (e is not OperationCanceledException) fileClaim.Restore();
                         throw;
                     }
+                    state.MarkFilesDelivered(q.RequestId, q.Id, fileIds);
                 }
                 if (!progress.Ready)
                     return Results.Json(new { waitingFor = progress.WaitingFor }, statusCode: StatusCodes.Status202Accepted);

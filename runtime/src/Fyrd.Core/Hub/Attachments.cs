@@ -47,7 +47,13 @@ public static class Attachments
             sb.Append(r.ToString());
         }
         var clean = sb.ToString().Trim();
-        if (clean.Length > 200) clean = clean[..200];
+        if (clean.Length > 200)
+        {
+            // Cut at 200 UTF-16 units without splitting a surrogate pair, then trim again: the result is stable under SafeName.
+            var cut = 200;
+            if (char.IsHighSurrogate(clean[cut - 1])) cut--;
+            clean = clean[..cut].Trim();
+        }
         return clean.Length == 0 || clean is "." or ".." ? "file" : clean;
     }
 
