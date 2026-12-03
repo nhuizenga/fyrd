@@ -88,3 +88,5 @@ live check is listed in the PR under "Before merge"; record its result here. Not
 
 The owner also decided on 2026-12-02 that a partial answer's files are posted right away, and that the claude.ai cookie
 (`FYRD_CLAUDE_WEB_COOKIE`) stays an environment variable.
+
+2026-12-03, owner's live runs: with the Claude Code OAuth bearer token the claude.ai upload route returned 403, and with an owner-supplied cookie it worked and the session read the file; `POST https://api.anthropic.com/api/oauth/file_upload` with the bearer token returned 201 with a `file_uuid` (part type `application/octet-stream`, with a filename).
