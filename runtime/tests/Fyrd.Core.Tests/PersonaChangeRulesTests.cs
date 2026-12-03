@@ -85,7 +85,7 @@ public sealed class PersonaChangeRulesTests : IDisposable
             "paste its PR's current title and body into the brief",
             "add the body the worker below returned",
             "lists only the rules and guards its own diff touches",
-            "keeping the earlier rules, guards, settled conflicts and exceptions that still hold",
+            "keeping the earlier rules, guards, settled conflicts, owner decisions and exceptions that still hold",
             "the repo rules applied, each guard changed");
     }
 
