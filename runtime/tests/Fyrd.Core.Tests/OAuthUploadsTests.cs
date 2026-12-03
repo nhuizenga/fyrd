@@ -27,7 +27,7 @@ public sealed class OAuthUploadsTests : IDisposable
         if (Directory.Exists(_home)) Directory.Delete(_home, recursive: true);
     }
 
-    private ClaudeOAuthUploads Api(FakeHandler h, TimeProvider? time = null) => new(new HttpClient(h), new ClaudeCredentials(_home), "9.9.9", time);
+    private ClaudeOAuthUploads Api(HttpMessageHandler h, TimeProvider? time = null) => new(new HttpClient(h), new ClaudeCredentials(_home), "9.9.9", time);
 
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
@@ -197,16 +197,130 @@ public sealed class OAuthUploadsTests : IDisposable
     }
 
     [Theory]
-    [InlineData(HttpStatusCode.Created)]
-    [InlineData(HttpStatusCode.RequestEntityTooLarge)]
-    public async Task Upload_ResponseBodyOverTheCap_IsNotReadFully_AndFailsClosed(HttpStatusCode status)
+    [InlineData(HttpStatusCode.Created, "does not understand")]
+    [InlineData(HttpStatusCode.RequestEntityTooLarge, "too large")]
+    [InlineData(HttpStatusCode.Unauthorized, "claude auth login")]
+    public async Task Upload_ResponseBodyOverTheCap_FailsClosed_AndKeepsTheStatusMessage(HttpStatusCode status, string expected)
     {
         // A valid-looking body padded past the cap: it must not be accepted.
         var big = $$"""{"file_uuid":"{{Uuid}}","pad":"{{new string('x', ClaudeOAuthUploads.MaxResponseBytes)}}"}""";
         var e = await Assert.ThrowsAsync<AttachmentException>(() =>
             Api(new FakeHandler(status, big)).UploadAsync(new MemoryStream([1]), "a", null));
         Assert.DoesNotContain("xxxx", e.Message);
-        if (status == HttpStatusCode.Created) Assert.Contains("does not understand", e.Message);
+        Assert.Contains(expected, e.Message);
+        Assert.EndsWith("The file was not attached.", e.Message);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Created)]
+    [InlineData(HttpStatusCode.RequestEntityTooLarge)]
+    public async Task Upload_EndlessBody_IsNotReadBeyondTheCap(HttpStatusCode status)
+    {
+        var body = new ProbeStream(endless: true);
+        var h = new StreamHandler(status, body);
+        await Assert.ThrowsAsync<AttachmentException>(() => Api(h).UploadAsync(new MemoryStream([1]), "a", null));
+        Assert.Equal(ClaudeOAuthUploads.MaxResponseBytes + 1, body.BytesServed);
+    }
+
+    [Fact]
+    public async Task Upload_BodyStallingAfterTheHeaders_TimesOutWithinTheBudget()
+    {
+        var body = new ProbeStream(stall: true);
+        var api = new ClaudeOAuthUploads(new HttpClient(new StreamHandler(HttpStatusCode.Created, body)) { Timeout = TimeSpan.FromMilliseconds(300) },
+            new ClaudeCredentials(_home), "9.9.9");
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var e = await Assert.ThrowsAsync<TaskCanceledException>(() => api.UploadAsync(new MemoryStream([1]), "a", null).WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.IsType<TimeoutException>(e.InnerException);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), $"took {sw.Elapsed}");
+    }
+
+    [Fact]
+    public async Task Upload_CallerCancelWhileTheBodyStalls_PropagatesAsCancellation()
+    {
+        var body = new ProbeStream(stall: true);
+        var api = new ClaudeOAuthUploads(new HttpClient(new StreamHandler(HttpStatusCode.Created, body)) { Timeout = TimeSpan.FromMinutes(5) },
+            new ClaudeCredentials(_home), "9.9.9");
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200));
+        var e = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => api.UploadAsync(new MemoryStream([1]), "a", null, cts.Token));
+        Assert.False(e.InnerException is TimeoutException);
+    }
+
+    [Fact]
+    public async Task Upload_ConnectionResetMidBodyOn200_FailsClosed()
+    {
+        var body = new ProbeStream(resetAfter: 5);
+        var e = await Assert.ThrowsAsync<AttachmentException>(() => Api(new StreamHandler(HttpStatusCode.Created, body)).UploadAsync(new MemoryStream([1]), "a", null));
+        Assert.EndsWith("The file was not attached.", e.Message);
+        Assert.DoesNotContain("reset-secret", e.Message);
+        Assert.DoesNotContain(Token, e.Message);
+    }
+
+    [Fact]
+    public async Task Upload_ConnectionResetMidBodyOn413_FailsClosed()
+    {
+        var body = new ProbeStream(resetAfter: 5);
+        var e = await Assert.ThrowsAsync<AttachmentException>(() => Api(new StreamHandler(HttpStatusCode.RequestEntityTooLarge, body)).UploadAsync(new MemoryStream([1]), "a", null));
+        Assert.EndsWith("The file was not attached.", e.Message);
+        Assert.DoesNotContain("reset-secret", e.Message);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, "claude auth login")]
+    [InlineData(HttpStatusCode.Forbidden, "claude auth login")]
+    [InlineData(HttpStatusCode.BadRequest, "rejected the file upload request")]
+    [InlineData(HttpStatusCode.NotFound, "may have changed")]
+    [InlineData((HttpStatusCode)429, "rate limiting")]
+    [InlineData(HttpStatusCode.InternalServerError, "server error")]
+    public async Task Upload_OtherStatuses_NeverReadTheBody_SoAResetOrStallDoesNotHideTheirMessage(HttpStatusCode status, string expected)
+    {
+        foreach (var body in new[] { new ProbeStream(resetAfter: 0), new ProbeStream(stall: true) })
+        {
+            var e = await Assert.ThrowsAsync<AttachmentException>(() => Api(new StreamHandler(status, body)).UploadAsync(new MemoryStream([1]), "a", null).WaitAsync(TimeSpan.FromSeconds(10)));
+            Assert.Contains(expected, e.Message);
+            Assert.EndsWith("The file was not attached.", e.Message);
+            Assert.Equal(0, body.ReadCalls);
+        }
+    }
+
+    // A response whose body is a real stream, so the memory bound and the failure modes are exercised.
+    private sealed class StreamHandler(HttpStatusCode status, Stream body) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            await request.Content!.ReadAsStringAsync(ct);
+            return new HttpResponseMessage(status) { Content = new StreamContent(body) };
+        }
+    }
+
+    private sealed class ProbeStream(bool endless = false, bool stall = false, int resetAfter = -1) : Stream
+    {
+        private long _served;
+        public long BytesServed => Interlocked.Read(ref _served);
+        public int ReadCalls { get; private set; }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken ct = default)
+        {
+            ReadCalls++;
+            if (stall) { await Task.Delay(Timeout.Infinite, ct); return 0; }
+            if (resetAfter >= 0 && _served >= resetAfter) throw new IOException("reset-secret", new System.Net.Sockets.SocketException(10054));
+            var n = resetAfter >= 0 ? (int)Math.Min(buffer.Length, resetAfter - _served) : buffer.Length;
+            if (!endless && resetAfter < 0) return 0;
+            buffer.Span[..n].Fill((byte)'x');
+            Interlocked.Add(ref _served, n);
+            return n;
+        }
+
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken ct) => ReadAsync(buffer.AsMemory(offset, count), ct).AsTask();
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     [Fact]

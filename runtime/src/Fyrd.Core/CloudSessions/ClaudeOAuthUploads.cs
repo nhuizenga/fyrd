@@ -20,7 +20,7 @@ public sealed class ClaudeOAuthUploads(
     /// <summary>The one place the upload URL is set (tests pass their own).</summary>
     public static readonly Uri DefaultEndpoint = new("https://api.anthropic.com/api/oauth/file_upload");
 
-    /// <summary>How much of a response body is read; more is treated as malformed so a buggy or hostile server cannot exhaust memory.</summary>
+    /// <summary>How much of a response body is read (only for a 2xx and a 413; other statuses never read it); more is treated as malformed so a buggy or hostile server cannot exhaust memory.</summary>
     public const int MaxResponseBytes = 1024 * 1024;
 
     /// <summary>The URL uploads are posted to.</summary>
@@ -54,9 +54,16 @@ public sealed class ClaudeOAuthUploads(
         req.Headers.TryAddWithoutValidation("anthropic-client-version", ClientVersion);
 
         using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-        var text = await ReadCappedAsync(resp.Content, ct);
         var status = (int)resp.StatusCode;
         const string NotAttached = "The file was not attached.";
+        // The body is only needed for a 2xx (file_uuid) and a 413 (max_bytes); every other status is answered without reading it,
+        // so a cut-off or stalled body cannot hide that status's own message.
+        string? text = null;
+        if (status is >= 200 and < 300 or 413)
+        {
+            try { text = await ReadCappedAsync(resp.Content, BodyBudget(), ct); }
+            catch (IOException) { throw new AttachmentException($"The connection to Claude broke while it was answering the file upload. {NotAttached}"); }
+        }
         switch (status)
         {
             case 400:
@@ -121,8 +128,24 @@ public sealed class ClaudeOAuthUploads(
         return name.Length == 0 ? "file" : name;
     }
 
+    // The HttpClient timeout stops applying once the headers have arrived, so the body read gets the same budget again.
+    private TimeSpan BodyBudget() => http.Timeout > TimeSpan.Zero && http.Timeout != Timeout.InfiniteTimeSpan ? http.Timeout : TimeSpan.FromMinutes(5);
+
     // Null when the body is longer than the cap (callers treat that as a body they cannot use).
-    private static async Task<string?> ReadCappedAsync(HttpContent content, CancellationToken ct)
+    // The budget running out is a TaskCanceledException(TimeoutException), the same shape HttpClient.Timeout gives, which the endpoint
+    // answers as "Claude did not respond in time."; the caller's own cancellation propagates unchanged.
+    private static async Task<string?> ReadCappedAsync(HttpContent content, TimeSpan budget, CancellationToken ct)
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        limit.CancelAfter(budget);
+        try { return await ReadCappedCoreAsync(content, limit.Token); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && limit.IsCancellationRequested)
+        {
+            throw new TaskCanceledException("The response body was not received in time.", new TimeoutException());
+        }
+    }
+
+    private static async Task<string?> ReadCappedCoreAsync(HttpContent content, CancellationToken ct)
     {
         await using var stream = await content.ReadAsStreamAsync(ct);
         var buf = new byte[MaxResponseBytes + 1];
