@@ -15,12 +15,12 @@ The session's container gets the file under `/root/.claude/uploads/`, and Claude
 
 Attaching a file in the UI makes no network call. The upload happens when the prompt is sent.
 
-## 1. Upload
+## 1. Upload (the claude.ai web capture, historical: not used by Fyrd)
 
 `POST https://claude.ai/api/<orgUuid>/upload`
 
 - Body: `multipart/form-data` with one field, `file` (the browser sent `text/markdown` for a `.md` file).
-- Auth: the browser sends its claude.ai cookies. In the owner's live run (2026-12-03) the Claude Code OAuth bearer token got HTTP 403 here, and an owner-supplied cookie worked and the session read the file. Fyrd uses this route only when `FYRD_UPLOAD_ROUTE=web`; the default is the OAuth route below.
+- Auth: the browser sends its claude.ai cookies. In the owner's live run (2026-12-03) the Claude Code OAuth bearer token got HTTP 403 here, and an owner-supplied cookie worked and the session read the file. **Fyrd does not use this route** (it was removed on 2026-12-03); this section is a historical capture. Fyrd uploads through the OAuth route below.
 - Response (200):
 
 ```json
@@ -41,7 +41,7 @@ Attaching a file in the UI makes no network call. The upload happens when the pr
 
 `uuid` and `file_uuid` were equal in the observed response.
 
-### The OAuth route (Fyrd's default)
+### The OAuth route (the only route Fyrd uses)
 
 `POST https://api.anthropic.com/api/oauth/file_upload`, the cookie-free route the `claude` CLI uses.
 
@@ -119,13 +119,13 @@ The second message was sent after the session had been idle for about 10 minutes
 
 Files the owner attaches in the console go this way (and only this way). Anthropic's documentation says files uploaded to the Files API (`POST /v1/files`) cannot be downloaded, so a session could never fetch them and Fyrd does not use it.
 
-- **Upload.** When the owner picks a file, `POST /api/hub/uploads` uploads it by the route `FYRD_UPLOAD_ROUTE` selects (`UploadRoute`): `oauth` (the default, `ClaudeOAuthUploads`, the OAuth route above) or `web` (opt-in, `ClaudeWebUploads`, `https://claude.ai/api/<orgUuid>/upload`; the org uuid is the one in `~/.claude.json` and must be a uuid). An unknown value fails the upload and never selects the other route. The `file_uuid` in the response is held in memory for up to an hour (Fyrd's own bound; the retention is unverified) until the message or answer is sent.
+- **Upload.** When the owner picks a file, `POST /api/hub/uploads` uploads it through `ClaudeOAuthUploads` (the OAuth route above), the only upload route; there is no setting that selects another. The `file_uuid` in the response is held in memory for up to an hour (Fyrd's own bound; the retention is unverified) until the message or answer is sent. At most 1 MiB of a response body is read; a longer one is treated as malformed.
 - **Send.** A message with files goes to `POST /v1/code/sessions/cse_<id>/events` as the user event above (`ICloudSessions.SendWithFilesAsync`), with `file_attachments` filled from the uploads. A message without files keeps the CLI send (`claude -p --cloud`).
 - **Answers.** A question's answer is a `control_response`, which cannot carry files. An answer with files first posts a user event with the files, then the answer, whose text names the files. A partial answer (one that does not complete a multi-question request) posts its files event immediately, not at the final answer. This is the current behaviour and the owner's choice (2026-12-02).
-- **Refusals are errors.** A refused upload or event is a 502 with the reason, shown to the owner. The file is never dropped and there is no fallback (neither to another upload route nor to telling the session to download it). The files are handed back so the owner can retry.
-- **Auth.** `oauth`: `Authorization: Bearer <the Claude Code OAuth token>` from `~/.claude/.credentials.json`; an expired or missing token fails before any request (re-run `claude auth login`); `FYRD_CLAUDE_WEB_*` are ignored. `web` (`WebUploadAuth`): bearer by default (refused with 403 in the owner's run) or, with `FYRD_CLAUDE_WEB_AUTH=cookie` and `FYRD_CLAUDE_WEB_COOKIE` set to the `Cookie` header value of a signed-in claude.ai browser session, the cookie (worked in that run). Fyrd reads no browser cookies itself, never logs the value and does not store it. Any other `FYRD_CLAUDE_WEB_AUTH` value, or cookie mode without a cookie, fails the upload instead of falling back. The settings are read when the server first uploads a file after starting. The event post always uses the OAuth token, like Fyrd's other `/v1/code` calls.
+- **Refusals are errors.** A refused upload or event is a 502 with the reason, shown to the owner. The file is never dropped and there is no fallback (neither to another upload route, nor to telling the session to download it). The files are handed back so the owner can retry.
+- **Auth.** `Authorization: Bearer <the Claude Code OAuth token>` from `~/.claude/.credentials.json`; an expired (including exactly at its expiry time) or missing token fails before any request (re-run `claude auth login`). The upload sends no cookie, and Fyrd reads no browser cookies. The removed `FYRD_UPLOAD_ROUTE` and `FYRD_CLAUDE_WEB_*` settings have no effect if still set. The event post uses the OAuth token too, like Fyrd's other `/v1/code` calls.
 
-Assumptions no one has verified (Fyrd was built without a live call):
+Not verified live. The 2026-12-03 live results are the ones listed under "The OAuth route" (a hand-made curl upload returned 201; the claude.ai route returned 403 with the bearer token and worked with a cookie). Fyrd's own upload request (its `User-Agent`, `anthropic-client-version` and hand-written `Content-Disposition`) has not reached the real endpoint, and nothing else below has run against a real session:
 
 - A session reads a file uploaded through the OAuth route when a `file_attachments` event lists its `file_uuid`.
 - The route and the `file_attachments` shape stay as captured; they are undocumented.
@@ -160,7 +160,7 @@ The probe session's MCP server list showed `claude-code-remote` among the claude
 
 ## Open questions
 
-- The live check on a real session is outstanding: nothing in this repo has run the upload and the `file_attachments` event against one. The owner's exception for attachment events (2026-12-02) does not settle how the session behaves.
+- The live check on a real session is outstanding: a session reading a file uploaded through OAuth when a `file_attachments` event lists it, and Fyrd's own upload request, have not run against the real services. Also open: whether a session needs the CLI's optional `x-claude-code-upload-lane` header or `session_received` / `download_copy` query parameters (Fyrd sends none); only a live run can settle it. The owner's exception for attachment events (2026-12-02) does not settle how the session behaves.
 - Whether a running session, or one blocked on a question, accepts the files event or drops it.
 - Size and type limits on uploads (the OAuth route reports `max_bytes` on a 413).
 - How long an uploaded file stays retrievable. Files did survive a ~10 minute idle pause (the folder was still there on resume); a full VM reclaim is untested.

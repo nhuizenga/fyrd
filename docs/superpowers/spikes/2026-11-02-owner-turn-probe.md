@@ -67,9 +67,9 @@ client sending the turn, not spoofing. Setting the header on Fyrd's own HTTP cal
 
 ## Decision: attachments go as an HTTP user event (2026-12-02), allowed as an exception
 
-The owner decided on 2026-12-02 to send attached files through the claude.ai web upload route and an HTTP user event with
-`file_attachments` (PR #88; `docs/reference/cloud-session-web-api.md`), because the CLI cannot carry attachments and the
-Files API cannot download uploads (a session got a 404). 
+The owner decided on 2026-12-02 to send attached files through an upload route and an HTTP user event with
+`file_attachments` (the route was first the claude.ai web route; it is now the OAuth file upload, see the 2026-12-03 line below) (PR #88; `docs/reference/cloud-session-web-api.md`), because the CLI cannot carry attachments and the
+Files API cannot download uploads (a session got a 404).
 This route conflicts with the recorded rule "no relaying text as user events" (the Finding of 2026-11-02 above and its
 Reading-the-results row): it posts the owner's text, or "The owner attached these files…", as an HTTP user event, which the
 harness wraps as a peer message. **The owner decided on 2026-12-02 that this is an allowed exception to that rule, for
@@ -79,14 +79,17 @@ Everything else stays as the rule says. The live behaviour is still unverified (
 Scope (the exception covers exactly this): only a typed message with files (`ICloudSessions.SendWithFilesAsync`) and the files event that precedes an answer with
 files use this route. Typed messages, prompts and notices without files keep the CLI route, unchanged by this exception. An answer to a question is a
 `control_response` that `CloudSessionClient.AnswerQuestionAsync` posts over HTTP, as before this PR. The upload and the event
-send no CLI identity: neither sets the `anthropic-client-platform` header (no `client_platform` stamp) or any other client-identity header.
+send no CLI identity: neither sets the `anthropic-client-platform` header (no `client_platform` stamp). The OAuth upload sends Fyrd's own `User-Agent: fyrd/<version>` and `anthropic-client-version: <fyrd version>`, which name Fyrd and not the CLI.
 
 Consequences, expected from the findings above and not confirmed: such a message arrives wrapped as a peer message, so it
-reads as a request from a peer and cannot carry an approval. Unverified live: nothing in this repo has run it against a real
-session, including whether a session that is mid-turn or blocked on a question accepts the event or drops it. The owner's
-live check is listed in the PR under "Before merge"; record its result here. Nothing here claims a live result.
+reads as a request from a peer and cannot carry an approval. Verified live so far is only what the 2026-12-03 line below lists. Not verified live: a session reading a file uploaded
+through OAuth when a `file_attachments` event lists it, the events post with the OAuth token, a session that is mid-turn or
+blocked on a question, and whether the turn arrives peer-wrapped. The owner's remaining live checks are listed in the PR under
+"Before merge"; record their results here.
 
 The owner also decided on 2026-12-02 that a partial answer's files are posted right away, and that the claude.ai cookie
-(`FYRD_CLAUDE_WEB_COOKIE`) stays an environment variable.
+(`FYRD_CLAUDE_WEB_COOKIE`) stays an environment variable. The second part, decision (c), is superseded on 2026-12-03 (below).
+
+2026-12-03: the owner decided OAuth file upload (`api.anthropic.com/api/oauth/file_upload`) is the only upload route; the claude.ai web route and its cookie setting are removed. Decision (c) of 2026-12-02 (cookie as an env var) is superseded.
 
 2026-12-03, owner's live runs: with the Claude Code OAuth bearer token the claude.ai upload route returned 403, and with an owner-supplied cookie it worked and the session read the file; `POST https://api.anthropic.com/api/oauth/file_upload` with the bearer token returned 201 with a `file_uuid` (part type `application/octet-stream`, with a filename).
