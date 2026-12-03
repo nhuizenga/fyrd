@@ -183,67 +183,68 @@ public sealed class OAuthUploadsTests : IDisposable
         Assert.Empty(h.Requests);
     }
 
-    private IFiles Route(FakeHandler h, Dictionary<string, string> env) =>
-        UploadRoute.Create(new HttpClient(h), new ClaudeCredentials(_home), "9.9.9", k => env.GetValueOrDefault(k));
-
-    [Theory]
-    [InlineData(null)]
-    [InlineData("")]
-    [InlineData("oauth")]
-    [InlineData(" OAuth ")]
-    public async Task Route_DefaultsToOAuth(string? value)
-    {
-        var env = new Dictionary<string, string>();
-        if (value is not null) env[UploadRoute.Variable] = value;
-        var h = new FakeHandler(HttpStatusCode.Created, Real);
-        await Route(h, env).UploadAsync(new MemoryStream([1]), "a.txt", null);
-        Assert.Equal("https://api.anthropic.com/api/oauth/file_upload", h.Requests.Single().Request.RequestUri!.ToString());
-    }
-
     [Fact]
-    public async Task Route_Web_UsesTheWebRoute_WithItsCookieSettings()
-    {
-        var h = new FakeHandler(HttpStatusCode.OK, Real);
-        var env = new Dictionary<string, string>
-        {
-            [UploadRoute.Variable] = "web", [WebUploadAuth.ModeVariable] = "cookie", [WebUploadAuth.CookieVariable] = "sessionKey=abc",
-        };
-        await Route(h, env).UploadAsync(new MemoryStream([1]), "a.txt", null);
-        var r = h.Requests.Single().Request;
-        Assert.Equal($"https://claude.ai/api/{Org}/upload", r.RequestUri!.ToString());
-        Assert.Equal("sessionKey=abc", r.Headers.GetValues("Cookie").Single());
-    }
-
-    [Theory]
-    [InlineData("nonsense")]
-    [InlineData("cookie")]
-    [InlineData("web2")]
-    public async Task Route_Unknown_FailsClosed_AtUse_WithoutAnyRequest(string value)
+    public async Task Upload_TokenExpiringExactlyNow_FailsClosed_WithoutARequest()
     {
         var h = new FakeHandler(HttpStatusCode.Created, Real);
-        var files = Route(h, new Dictionary<string, string> { [UploadRoute.Variable] = value });
-        var e = await Assert.ThrowsAsync<AttachmentException>(() => files.UploadAsync(new MemoryStream([1]), "a", null));
-        Assert.Contains(UploadRoute.Variable, e.Message);
+        var now = new FixedClock(DateTimeOffset.FromUnixTimeMilliseconds(4102444800000));
+        await Assert.ThrowsAsync<CloudSessionAuthException>(() => Api(h, now).UploadAsync(new MemoryStream([1]), "a", null));
         Assert.Empty(h.Requests);
+        // One millisecond earlier it is still valid.
+        var before = new FixedClock(DateTimeOffset.FromUnixTimeMilliseconds(4102444800000 - 1));
+        await Api(h, before).UploadAsync(new MemoryStream([1]), "a", null);
+        Assert.Single(h.Requests);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Created)]
+    [InlineData(HttpStatusCode.RequestEntityTooLarge)]
+    public async Task Upload_ResponseBodyOverTheCap_IsNotReadFully_AndFailsClosed(HttpStatusCode status)
+    {
+        // A valid-looking body padded past the cap: it must not be accepted.
+        var big = $$"""{"file_uuid":"{{Uuid}}","pad":"{{new string('x', ClaudeOAuthUploads.MaxResponseBytes)}}"}""";
+        var e = await Assert.ThrowsAsync<AttachmentException>(() =>
+            Api(new FakeHandler(status, big)).UploadAsync(new MemoryStream([1]), "a", null));
+        Assert.DoesNotContain("xxxx", e.Message);
+        if (status == HttpStatusCode.Created) Assert.Contains("does not understand", e.Message);
     }
 
     [Fact]
-    public async Task Route_OAuth_IgnoresTheWebCookieSettings()
+    public async Task Upload_ValidJsonFollowedByPaddingPastTheCap_IsRejected_NotTruncatedAndAccepted()
     {
-        var h = new FakeHandler(HttpStatusCode.Created, Real);
-        var env = new Dictionary<string, string>
+        var body = $$"""{"file_uuid":"{{Uuid}}"}""" + new string(' ', ClaudeOAuthUploads.MaxResponseBytes);
+        await Assert.ThrowsAsync<AttachmentException>(() =>
+            Api(new FakeHandler(HttpStatusCode.Created, body)).UploadAsync(new MemoryStream([1]), "a", null));
+    }
+
+    [Fact]
+    public async Task Upload_ResponseBodyExactlyAtTheCap_IsStillRead()
+    {
+        var prefix = $$"""{"file_uuid":"{{Uuid}}","pad":" """.TrimEnd();
+        var body = prefix + new string('x', ClaudeOAuthUploads.MaxResponseBytes - System.Text.Encoding.UTF8.GetByteCount(prefix) - 2) + "\"}";
+        Assert.Equal(ClaudeOAuthUploads.MaxResponseBytes, System.Text.Encoding.UTF8.GetByteCount(body));
+        var file = await Api(new FakeHandler(HttpStatusCode.Created, body)).UploadAsync(new MemoryStream([1]), "a", null);
+        Assert.Equal(Uuid, file.Id);
+    }
+
+    [Fact]
+    public async Task LeftoverRouteAndCookieSettings_HaveNoEffect_BecauseNothingReadsThem()
+    {
+        // The web route and its settings were removed; the class reads no environment and always posts to the OAuth endpoint.
+        var vars = new[] { "FYRD_UPLOAD_ROUTE", "FYRD_CLAUDE_WEB_AUTH", "FYRD_CLAUDE_WEB_COOKIE" };
+        var old = vars.ToDictionary(v => v, Environment.GetEnvironmentVariable);
+        try
         {
-            [WebUploadAuth.ModeVariable] = "cookie", [WebUploadAuth.CookieVariable] = "sessionKey=abc",
-        };
-        await Route(h, env).UploadAsync(new MemoryStream([1]), "a.txt", null);
-        var r = h.Requests.Single().Request;
-        Assert.StartsWith("https://api.anthropic.com/", r.RequestUri!.ToString());
-        Assert.False(r.Headers.Contains("Cookie"));
-        Assert.Equal($"Bearer {Token}", r.Headers.Authorization!.ToString());
-        // Even an invalid web mode does not matter to the default route.
-        env[WebUploadAuth.ModeVariable] = "nonsense";
-        var h2 = new FakeHandler(HttpStatusCode.Created, Real);
-        await Route(h2, env).UploadAsync(new MemoryStream([1]), "a.txt", null);
-        Assert.Single(h2.Requests);
+            Environment.SetEnvironmentVariable("FYRD_UPLOAD_ROUTE", "web");
+            Environment.SetEnvironmentVariable("FYRD_CLAUDE_WEB_AUTH", "cookie");
+            Environment.SetEnvironmentVariable("FYRD_CLAUDE_WEB_COOKIE", "sessionKey=abc");
+            var h = new FakeHandler(HttpStatusCode.Created, Real);
+            await Api(h).UploadAsync(new MemoryStream([1]), "a.txt", null);
+            var r = h.Requests.Single().Request;
+            Assert.Equal("https://api.anthropic.com/api/oauth/file_upload", r.RequestUri!.ToString());
+            Assert.False(r.Headers.Contains("Cookie"));
+            Assert.Equal($"Bearer {Token}", r.Headers.Authorization!.ToString());
+        }
+        finally { foreach (var (k, v) in old) Environment.SetEnvironmentVariable(k, v); }
     }
 }

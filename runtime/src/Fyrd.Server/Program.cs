@@ -62,7 +62,7 @@ builder.Services.AddSingleton<IGitHub>(sp =>
 });
 builder.Services.AddSingleton<GitHubSignIn>();
 builder.Services.AddSingleton<IOwnerMessages, ClaudeCliOwnerMessages>();
-builder.Services.AddSingleton<IFiles>(sp => UploadRoute.Create(new HttpClient { Timeout = TimeSpan.FromMinutes(5) }, sp.GetRequiredService<ClaudeCredentials>(), ServerVersion.Current));
+builder.Services.AddSingleton<IFiles>(sp => new ClaudeOAuthUploads(new HttpClient { Timeout = TimeSpan.FromMinutes(5) }, sp.GetRequiredService<ClaudeCredentials>(), ServerVersion.Current));
 builder.Services.AddSingleton<UploadStore>();
 builder.Services.AddSingleton<OwnedPullRequests>();
 builder.Services.AddSingleton(sp => new StackMergeJobs(sp.GetRequiredService<IGitHub>(), sp.GetRequiredService<TimeProvider>(),

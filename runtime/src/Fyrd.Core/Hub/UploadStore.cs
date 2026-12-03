@@ -3,10 +3,10 @@ using Fyrd.Core.CloudSessions;
 namespace Fyrd.Core.Hub;
 
 /// <summary>
-/// The claude.ai file ids (<c>file_uuid</c>) of files the owner has attached but not yet sent. In memory only (never
-/// written to disk), and an id is forgotten after <see cref="Ttl"/>, a bound Fyrd sets because how long claude.ai keeps
+/// The Claude file ids (<c>file_uuid</c>) of files the owner has attached but not yet sent. In memory only (never
+/// written to disk), and an id is forgotten after <see cref="Ttl"/>, a bound Fyrd sets because how long Claude keeps
 /// an upload is unverified. Only ids Fyrd uploaded are accepted back, so a request cannot make Fyrd point a session at an
-/// arbitrary file id. The number and total size of waiting files is capped so nothing can pile up in the owner's claude.ai
+/// arbitrary file id. The number and total size of waiting files is capped so nothing can pile up in the owner's Claude
 /// uploads; <see cref="HasRoom"/> is a soft check made before an upload (two uploads racing may overshoot it slightly).
 /// </summary>
 public sealed class UploadStore(TimeProvider time)

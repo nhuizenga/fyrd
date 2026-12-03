@@ -10,7 +10,8 @@ namespace Fyrd.Core.CloudSessions;
 /// It is undocumented and can change in any release (docs/reference/cloud-session-web-api.md, "The OAuth route"), so every
 /// refusal is an <see cref="AttachmentException"/> and nothing falls back to another route. Fyrd identifies itself with its
 /// own <c>User-Agent</c> and <c>anthropic-client-version</c>; it does not present itself as the claude CLI.
-/// Not verified: that a session reads a file uploaded this way when a <c>file_attachments</c> event lists its id.
+/// Not yet verified live with Fyrd's own request: that a session reads a file uploaded this way when a
+/// <c>file_attachments</c> event lists its id.
 /// The messages never contain the response body or the token.
 /// </summary>
 public sealed class ClaudeOAuthUploads(
@@ -18,6 +19,15 @@ public sealed class ClaudeOAuthUploads(
 {
     /// <summary>The one place the upload URL is set (tests pass their own).</summary>
     public static readonly Uri DefaultEndpoint = new("https://api.anthropic.com/api/oauth/file_upload");
+
+    /// <summary>How much of a response body is read; more is treated as malformed so a buggy or hostile server cannot exhaust memory.</summary>
+    public const int MaxResponseBytes = 1024 * 1024;
+
+    /// <summary>The URL uploads are posted to.</summary>
+    public Uri Endpoint { get; } = endpoint ?? DefaultEndpoint;
+
+    /// <summary>Sent as the <c>User-Agent</c> suffix and <c>anthropic-client-version</c>: the Fyrd server's own version.</summary>
+    public string ClientVersion { get; } = clientVersion;
 
     private const string Reauth = "Run `claude auth login` to sign in to Claude Code again, then retry.";
 
@@ -38,13 +48,13 @@ public sealed class ClaudeOAuthUploads(
             "form-data; name=\"file\"; filename=\"" + name.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"");
         form.Add(file);
 
-        using var req = new HttpRequestMessage(HttpMethod.Post, endpoint ?? DefaultEndpoint) { Content = form };
+        using var req = new HttpRequestMessage(HttpMethod.Post, Endpoint) { Content = form };
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", auth.AccessToken);
-        req.Headers.TryAddWithoutValidation("User-Agent", $"fyrd/{clientVersion}");
-        req.Headers.TryAddWithoutValidation("anthropic-client-version", clientVersion);
+        req.Headers.TryAddWithoutValidation("User-Agent", $"fyrd/{ClientVersion}");
+        req.Headers.TryAddWithoutValidation("anthropic-client-version", ClientVersion);
 
-        using var resp = await http.SendAsync(req, ct);
-        var text = await resp.Content.ReadAsStringAsync(ct);
+        using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+        var text = await ReadCappedAsync(resp.Content, ct);
         var status = (int)resp.StatusCode;
         const string NotAttached = "The file was not attached.";
         switch (status)
@@ -57,7 +67,7 @@ public sealed class ClaudeOAuthUploads(
             case 404 or 405 or 410:
                 throw new AttachmentException($"Claude no longer has the file upload route (HTTP {status}); it is undocumented and may have changed. {NotAttached}");
             case 413:
-                throw new AttachmentException(MaxBytes(text) is { } max
+                throw new AttachmentException(MaxBytes(text ?? "") is { } max
                     ? $"Claude refused the file as too large (HTTP 413; its limit is {max / 1024 / 1024} MB). {NotAttached}"
                     : $"Claude refused the file as too large (HTTP 413). {NotAttached}");
             case 429:
@@ -70,6 +80,7 @@ public sealed class ClaudeOAuthUploads(
 
         try
         {
+            if (text is null) throw new KeyNotFoundException();
             using var doc = JsonDocument.Parse(text);
             var r = doc.RootElement;
             // file_uuid is placed in a later event and used as a store key: only a uuid is accepted.
@@ -108,6 +119,21 @@ public sealed class ClaudeOAuthUploads(
     {
         var name = new string(fileName.Where(c => c is not ('\r' or '\n') && !char.IsControl(c)).ToArray()).Trim();
         return name.Length == 0 ? "file" : name;
+    }
+
+    // Null when the body is longer than the cap (callers treat that as a body they cannot use).
+    private static async Task<string?> ReadCappedAsync(HttpContent content, CancellationToken ct)
+    {
+        await using var stream = await content.ReadAsStreamAsync(ct);
+        var buf = new byte[MaxResponseBytes + 1];
+        var n = 0;
+        while (n < buf.Length)
+        {
+            var read = await stream.ReadAsync(buf.AsMemory(n), ct);
+            if (read == 0) break;
+            n += read;
+        }
+        return n > MaxResponseBytes ? null : Encoding.UTF8.GetString(buf, 0, n);
     }
 
     private static long? MaxBytes(string body)

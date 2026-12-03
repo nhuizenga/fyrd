@@ -119,7 +119,7 @@ internal static partial class HubEndpoints
                 }
             })));
 
-        // An owner-attached file is uploaded now (route chosen by UploadRoute: OAuth by default, docs/reference/cloud-session-web-api.md); its
+        // An owner-attached file is uploaded now (by ClaudeOAuthUploads, the only upload route; docs/reference/cloud-session-web-api.md); its
         // file_uuid waits here (up to an hour) until the message or answer that carries it is sent. A refused upload is a
         // 502 with the reason; the file is never dropped silently.
         group.MapPost("/uploads", (HttpRequest request, IFiles files, UploadStore uploads, CancellationToken ct) =>
@@ -142,7 +142,7 @@ internal static partial class HubEndpoints
                     return Results.Problem("Too many attached files are waiting to be sent — send or remove some first.", statusCode: StatusCodes.Status429TooManyRequests);
                 await using var content = file.OpenReadStream();
                 var uploaded = await files.UploadAsync(content, Path.GetFileName(file.FileName), file.ContentType, ct);
-                // What claude.ai echoes is not trusted: the name and type are made safe and the size is clamped before they are
+                // What Claude echoes is not trusted: the name and type are made safe and the size is clamped before they are
                 // stored or shown (they later reach the session in file_attachments and the answer note).
                 var safeMime = Attachments.SafeMime(uploaded.MimeType);
                 uploaded = uploaded with
@@ -156,7 +156,7 @@ internal static partial class HubEndpoints
                 return Results.Ok(new { id = uploaded.Id, name = uploaded.Filename, mimeType = uploaded.MimeType, size = uploaded.SizeBytes });
             }));
 
-        // Removing a chip in the console forgets the id (the uploaded file stays on claude.ai; Fyrd cannot delete it).
+        // Removing a chip in the console forgets the id (the uploaded file stays with Claude; Fyrd cannot delete it).
         group.MapDelete("/uploads/{fileId}", (string fileId, UploadStore uploads) =>
         {
             uploads.Forget(fileId);
