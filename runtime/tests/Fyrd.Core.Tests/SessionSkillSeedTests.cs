@@ -175,7 +175,7 @@ public sealed class SessionSkillSeedTests(ITestOutputHelper output) : IDisposabl
             "A fix made after your report is validated but not re-reviewed unless the owner asks; say in your reply that the new head is unreviewed, and, if the PR had approvals and the base branch's rules dismiss stale ones (`dismiss_stale_reviews_on_push` in `GET /repos/{owner}/{repo}/rules/branches/{base}`), that the push dismissed them and who must approve again.",
             "- A PR removed from the merge queue has a failing check: ask your controller for an investigator for the merge-group run that removed it before you name a cause, and if the cause is outside the PR, say so and ask the owner whether to re-queue.\n",
             "- Queueing a PR (enabling auto-merge) is merging it: do it only on a plain owner turn that asks for it, and then queue it with `fyrd gh auto-merge ... --expected-head <the head you validated and reviewed>` (the `fyrd:github` skill) rather than the merge endpoint, so the PR still waits for its required checks.\n",
-            "- When a PR is merged or closed, call `mcp__claude-code-remote__unsubscribe_pr_activity` for it. When every PR is merged or closed, stop.",
+            "- When a PR is merged or closed, call `mcp__claude-code-remote__unsubscribe_pr_activity` for it. When a PR merged into a branch other than the default branch, tell the owner which open PR now carries the work to the default branch, by number, with its mergeable state, or that none does. When every PR is merged or closed, stop.",
         })
             Assert.Contains(rule, events, StringComparison.Ordinal);
         Assert.Contains("`event: COMMENT`) and messages you that it's posted. Start a fresh worker", d, StringComparison.Ordinal);
