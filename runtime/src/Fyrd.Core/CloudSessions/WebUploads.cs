@@ -9,7 +9,7 @@ namespace Fyrd.Core.CloudSessions;
 /// </summary>
 public sealed record UploadedFile(string Id, string Filename, string MimeType, long SizeBytes, bool IsImage);
 
-/// <summary>Uploads owner-attached files to claude.ai; implemented by <see cref="ClaudeWebUploads"/>.</summary>
+/// <summary>Uploads owner-attached files; implemented by <see cref="ClaudeOAuthUploads"/> (the default) and <see cref="ClaudeWebUploads"/> (opt-in), chosen by <see cref="UploadRoute"/>.</summary>
 public interface IFiles
 {
     Task<UploadedFile> UploadAsync(Stream content, string fileName, string? mimeType, CancellationToken ct = default);
@@ -22,7 +22,8 @@ public interface IFiles
 public sealed class AttachmentException(string message) : Exception(message);
 
 /// <summary>
-/// How Fyrd authenticates to the claude.ai web upload endpoint. This is the one place that decides it.
+/// How Fyrd authenticates to the claude.ai web upload endpoint, used only when <c>FYRD_UPLOAD_ROUTE=web</c> (see
+/// <see cref="UploadRoute"/>). This is the one place that decides it.
 /// <list type="bullet">
 /// <item><see cref="Mode"/> <c>Bearer</c> (the default): the OAuth access token Claude Code keeps in
 /// <c>~/.claude/.credentials.json</c>, as <c>Authorization: Bearer</c>. <b>UNVERIFIED:</b> the endpoint is undocumented and
@@ -73,10 +74,11 @@ public sealed class WebUploadAuth(WebUploadAuthMode mode = WebUploadAuthMode.Bea
     /// <summary>What to tell the owner when claude.ai refuses the credential.</summary>
     public string RefusedHint => Mode == WebUploadAuthMode.Cookie
         ? $"The cookie in {CookieVariable} (the Cookie header of a signed-in claude.ai browser session) may have expired or be wrong. "
-          + $"After changing it, run /fyrd:down then /fyrd:up: Fyrd reads it only at startup."
-        : $"Fyrd sent the Claude Code sign-in token, which this undocumented endpoint may not accept (unverified). "
+          + $"After changing it, run /fyrd:down then /fyrd:up: Fyrd reads it when it first uploads a file after starting."
+        : $"Fyrd sent the Claude Code sign-in token, which claude.ai's web route has been seen to refuse (HTTP 403). "
           + $"Set {ModeVariable}=cookie and {CookieVariable} to the Cookie header of a signed-in claude.ai browser session, "
-          + $"then run /fyrd:down and /fyrd:up: Fyrd reads both only at startup.";
+          + $"then run /fyrd:down and /fyrd:up: Fyrd reads both when it first uploads a file after starting. "
+          + $"Or drop FYRD_UPLOAD_ROUTE=web to use the default OAuth route.";
 }
 
 public enum WebUploadAuthMode { Bearer, Cookie, Invalid }
@@ -85,8 +87,8 @@ public enum WebUploadAuthMode { Bearer, Cookie, Invalid }
 /// <c>POST https://claude.ai/api/&lt;orgUuid&gt;/upload</c>: the call the claude.ai/code web UI makes when a prompt with an
 /// attachment is sent (docs/reference/cloud-session-web-api.md). Observed by a capture, not documented by Anthropic, so
 /// it can change in any release; every refusal is raised as an <see cref="AttachmentException"/> and nothing falls back
-/// to another route. Unverified: that <see cref="WebUploadAuth"/>'s credential is accepted, size and type limits, and how
-/// long claude.ai keeps the file.
+/// to another route. Opt-in (<c>FYRD_UPLOAD_ROUTE=web</c>): with the OAuth bearer token this route returned 403 in the owner's
+/// live run, with an owner-supplied cookie it worked.
 /// </summary>
 public sealed class ClaudeWebUploads(HttpClient http, ClaudeCredentials credentials, WebUploadAuth? webAuth = null, TimeProvider? time = null) : IFiles
 {
@@ -141,5 +143,33 @@ public sealed class ClaudeWebUploads(HttpClient http, ClaudeCredentials credenti
         {
             throw new AttachmentException("claude.ai answered the file upload in a form Fyrd does not understand (the route may have changed), so the file was not attached.");
         }
+    }
+}
+
+/// <summary>
+/// Chooses the upload route in one place. <c>FYRD_UPLOAD_ROUTE</c>: <c>oauth</c> (the default, <see cref="ClaudeOAuthUploads"/>) or
+/// <c>web</c> (<see cref="ClaudeWebUploads"/>, with <see cref="WebUploadAuth"/>'s <c>FYRD_CLAUDE_WEB_*</c> settings, which apply
+/// to <c>web</c> only). An unknown value fails closed when a file is uploaded; it never selects the other route. The
+/// environment is read when the server first needs <see cref="IFiles"/> (the first attachment after startup), not on every call.
+/// </summary>
+public static class UploadRoute
+{
+    public const string Variable = "FYRD_UPLOAD_ROUTE";
+
+    public static IFiles Create(HttpClient http, ClaudeCredentials credentials, string clientVersion, Func<string, string?>? get = null, TimeProvider? time = null)
+    {
+        get ??= Environment.GetEnvironmentVariable;
+        var route = get(Variable)?.Trim();
+        if (string.IsNullOrEmpty(route) || route.Equals("oauth", StringComparison.OrdinalIgnoreCase))
+            return new ClaudeOAuthUploads(http, credentials, clientVersion, time);
+        if (route.Equals("web", StringComparison.OrdinalIgnoreCase))
+            return new ClaudeWebUploads(http, credentials, WebUploadAuth.FromEnvironment(get), time);
+        return new InvalidRouteUploads();
+    }
+
+    private sealed class InvalidRouteUploads : IFiles
+    {
+        public Task<UploadedFile> UploadAsync(Stream content, string fileName, string? mimeType, CancellationToken ct = default) =>
+            throw new AttachmentException($"{Variable} must be oauth or web, so the file was not uploaded.");
     }
 }

@@ -119,7 +119,7 @@ internal static partial class HubEndpoints
                 }
             })));
 
-        // An owner-attached file is uploaded to claude.ai now (web UI route, docs/reference/cloud-session-web-api.md); its
+        // An owner-attached file is uploaded now (route chosen by UploadRoute: OAuth by default, docs/reference/cloud-session-web-api.md); its
         // file_uuid waits here (up to an hour) until the message or answer that carries it is sent. A refused upload is a
         // 502 with the reason; the file is never dropped silently.
         group.MapPost("/uploads", (HttpRequest request, IFiles files, UploadStore uploads, CancellationToken ct) =>
