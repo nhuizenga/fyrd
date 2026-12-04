@@ -115,6 +115,9 @@ public sealed class HubState(TimeProvider? time = null)
     private readonly Dictionary<string, (DateTimeOffset At, string? SessionId)> _claims = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Dictionary<string, (string Question, string Value)>> _partial = new(StringComparer.Ordinal);
 
+    // Per request: the question id -> ids of the files whose "attached" event was delivered (so a retry does not post it again).
+    private readonly Dictionary<string, Dictionary<string, HashSet<string>>> _filesDelivered = new(StringComparer.Ordinal);
+
     private TaskCompletionSource _pollRequest = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
     /// <summary>Completes once someone has asked for a poll since the poll loop last reset it.</summary>
@@ -208,6 +211,7 @@ public sealed class HubState(TimeProvider? time = null)
                 if ((!seen.Contains(rid) && !unread) || now - claim.At > ClaimTtl) _claims.Remove(rid);
             }
             foreach (var rid in _partial.Keys.Where(k => !seen.Contains(k)).ToList()) _partial.Remove(rid);
+            foreach (var rid in _filesDelivered.Keys.Where(k => !seen.Contains(k)).ToList()) _filesDelivered.Remove(rid);
             _sessions = sessions.ToArray();
             _budget = budget;
             _pullRequests = pullRequests ?? new Dictionary<string, PullRequestStatus>();
@@ -238,6 +242,34 @@ public sealed class HubState(TimeProvider? time = null)
         }
     }
 
+    /// <summary>Forgets what was recorded for one question (its answer, with a note about files that were not sent), so a
+    /// sibling's answer cannot carry it into the request's control_response.</summary>
+    public void ForgetAnswer(string requestId, string questionId)
+    {
+        lock (_gate)
+            if (_partial.TryGetValue(requestId, out var answers)) answers.Remove(questionId);
+    }
+
+    /// <summary>Notes that the event carrying these files for this question was delivered.</summary>
+    public void MarkFilesDelivered(string requestId, string questionId, IEnumerable<string> fileIds)
+    {
+        lock (_gate)
+        {
+            if (!_filesDelivered.TryGetValue(requestId, out var byQuestion))
+                _filesDelivered[requestId] = byQuestion = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+            if (!byQuestion.TryGetValue(questionId, out var ids)) byQuestion[questionId] = ids = new HashSet<string>(StringComparer.Ordinal);
+            ids.UnionWith(fileIds);
+        }
+    }
+
+    /// <summary>True when every one of these files was already delivered for this question.</summary>
+    public bool AreFilesDelivered(string requestId, string questionId, IEnumerable<string> fileIds)
+    {
+        lock (_gate)
+            return _filesDelivered.TryGetValue(requestId, out var byQuestion) && byQuestion.TryGetValue(questionId, out var ids)
+                && fileIds.All(ids.Contains);
+    }
+
     /// <summary>Atomically marks a request as being answered; false when it already is. Pass the request's session so a
     /// failed poll of that session does not end the claim.</summary>
     public bool TryClaim(string requestId, string? sessionId = null)
@@ -262,6 +294,7 @@ public sealed class HubState(TimeProvider? time = null)
         lock (_gate)
         {
             _partial.Remove(requestId);
+            _filesDelivered.Remove(requestId);
             _questions = _questions.Where(q => q.RequestId != requestId).ToArray();
         }
     }

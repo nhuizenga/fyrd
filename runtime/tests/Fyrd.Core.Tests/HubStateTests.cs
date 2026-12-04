@@ -30,6 +30,30 @@ public sealed class HubStateTests
     }
 
     [Fact]
+    public void AreFilesDelivered_FalseAfterCompleteRequest()
+    {
+        var s = new HubState(_time);
+        s.Publish([], [Q("q1", "r1", "First?")]);
+        s.MarkFilesDelivered("r1", "q1", ["f1"]);
+        Assert.True(s.AreFilesDelivered("r1", "q1", ["f1"]));
+        s.CompleteRequest("r1");
+        Assert.False(s.AreFilesDelivered("r1", "q1", ["f1"]));
+    }
+
+    [Fact]
+    public void AreFilesDelivered_FalseAfterPublishNoLongerListsTheRequest()
+    {
+        var s = new HubState(_time);
+        s.Publish([], [Q("q1", "r1", "First?")]);
+        s.MarkFilesDelivered("r1", "q1", ["f1"]);
+        Assert.True(s.AreFilesDelivered("r1", "q1", ["f1"]));
+        s.Publish([], [Q("q1", "r1", "First?")]); // still listed: the mark stays
+        Assert.True(s.AreFilesDelivered("r1", "q1", ["f1"]));
+        s.Publish([], []);
+        Assert.False(s.AreFilesDelivered("r1", "q1", ["f1"]));
+    }
+
+    [Fact]
     public void RecordAnswer_Unknown_NotPending() =>
         Assert.False(new HubState(_time).RecordAnswer("nope", "A").Pending);
 

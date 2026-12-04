@@ -186,6 +186,46 @@ public sealed partial class CloudSessionClient : ICloudSessions
         using var _ = await SendAsync(HttpMethod.Post, $"/v1/code/sessions/{cseId}/events", body, ct);
     }
 
+    public async Task SendWithFilesAsync(
+        string sessionId, string text, IReadOnlyList<UploadedFile> files, CancellationToken ct = default)
+    {
+        ValidateSessionId(sessionId);
+        if (files.Count == 0) throw new ArgumentException("At least one file is required.", nameof(files));
+        var attachments = new JsonArray();
+        foreach (var f in files)
+            attachments.Add(new JsonObject
+            {
+                ["file_uuid"] = f.Id,
+                ["file_name"] = Hub.Attachments.SafeName(f.Filename),
+                ["mime_type"] = Hub.Attachments.SafeMime(f.MimeType),
+                ["is_image"] = f.IsImage,
+            });
+        // The shape the web UI posts (docs/reference/cloud-session-web-api.md, section 2). Unlike the first user turn of a
+        // new session, it names the session.
+        var payload = new JsonObject
+        {
+            ["type"] = "user",
+            ["uuid"] = Guid.NewGuid().ToString(),
+            ["session_id"] = sessionId,
+            ["parent_tool_use_id"] = null,
+            ["message"] = new JsonObject { ["role"] = "user", ["content"] = text },
+            ["file_attachments"] = attachments,
+        };
+        var body = new JsonObject { ["events"] = new JsonArray(new JsonObject { ["payload"] = payload }) };
+        var cseId = "cse_" + sessionId["session_".Length..];
+        try
+        {
+            using var _ = await SendAsync(HttpMethod.Post, $"/v1/code/sessions/{cseId}/events", body, ct);
+        }
+        catch (Exception e) when (e is CloudSessionAuthException or CloudSessionApiException)
+        {
+            var status = e is CloudSessionApiException a ? a.Status.ToString() : "401 or 403";
+            throw new AttachmentException(
+                $"The session did not accept the message with its attached files (HTTP {status}), so it was not sent. "
+                + "Sending files uses an undocumented route that may have changed.");
+        }
+    }
+
     public async IAsyncEnumerable<StreamedEvent> StreamEventsAsync(
         string sessionId, long? afterSequence, [EnumeratorCancellation] CancellationToken ct = default)
     {
@@ -312,7 +352,7 @@ public sealed partial class CloudSessionClient : ICloudSessions
     }
 
     /// <summary>The first user turn of a new session, which has no id yet (so the session id is empty). Later messages
-    /// never use this: they go through <see cref="IOwnerMessages"/>.</summary>
+    /// never use this: they go through <see cref="IOwnerMessages"/>, or <see cref="SendWithFilesAsync"/> when files are attached.</summary>
     private static JsonObject UserEvent(string text) => new()
     {
         ["uuid"] = Guid.NewGuid().ToString(),

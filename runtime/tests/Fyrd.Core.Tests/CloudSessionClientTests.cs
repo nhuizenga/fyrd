@@ -299,6 +299,66 @@ public sealed class CloudSessionClientTests : IDisposable
         Assert.Equal("Banana", updated.GetProperty("answers").GetProperty("Pick a fruit").GetString());
     }
 
+    private static readonly UploadedFile Pic = new("21beca2f-c440-4659-990f-a1eb46f3472b", "pic.png", "image/png", 3, true);
+
+    [Fact]
+    public async Task SendWithFiles_PostsTheWebUiUserEvent_WithFileAttachments()
+    {
+        var h = new FakeHandler(HttpStatusCode.OK, "{}");
+        await Client(h).SendWithFilesAsync("session_01abc", "look", [Pic]);
+
+        var r = Assert.Single(h.Requests);
+        Assert.Equal(HttpMethod.Post, r.Request.Method);
+        Assert.Equal("https://api.anthropic.com/v1/code/sessions/cse_01abc/events", r.Request.RequestUri!.ToString());
+        var payload = Assert.Single(JsonDocument.Parse(r.Body!).RootElement.GetProperty("events").EnumerateArray()).GetProperty("payload");
+        Assert.Equal("user", payload.GetProperty("type").GetString());
+        Assert.Equal("session_01abc", payload.GetProperty("session_id").GetString());
+        Assert.Equal(JsonValueKind.Null, payload.GetProperty("parent_tool_use_id").ValueKind);
+        Assert.True(Guid.TryParse(payload.GetProperty("uuid").GetString(), out _));
+        Assert.Equal("user", payload.GetProperty("message").GetProperty("role").GetString());
+        Assert.Equal("look", payload.GetProperty("message").GetProperty("content").GetString());
+        var att = Assert.Single(payload.GetProperty("file_attachments").EnumerateArray());
+        Assert.Equal(Pic.Id, att.GetProperty("file_uuid").GetString());
+        Assert.Equal("pic.png", att.GetProperty("file_name").GetString());
+        Assert.Equal("image/png", att.GetProperty("mime_type").GetString());
+        Assert.True(att.GetProperty("is_image").GetBoolean());
+    }
+
+    [Fact]
+    public async Task SendWithFiles_SanitizesFileNameAndMime_InFileAttachments()
+    {
+        var h = new FakeHandler(HttpStatusCode.OK, "{}");
+        var hostile = new UploadedFile("21beca2f-c440-4659-990f-a1eb46f3472b", "a\"`\n<b>/..\\x.png", "text/plain\nX: y", 3, false);
+        await Client(h).SendWithFilesAsync("session_01abc", "x", [hostile]);
+        var att = Assert.Single(JsonDocument.Parse(Assert.Single(h.Requests).Body!).RootElement
+            .GetProperty("events")[0].GetProperty("payload").GetProperty("file_attachments").EnumerateArray());
+        Assert.Equal("ab..x.png", att.GetProperty("file_name").GetString());
+        Assert.Equal("application/octet-stream", att.GetProperty("mime_type").GetString());
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    [InlineData(HttpStatusCode.NotFound)]
+    [InlineData(HttpStatusCode.BadRequest)]
+    public async Task SendWithFiles_Refused_SaysNothingWasSent(HttpStatusCode status)
+    {
+        var e = await Assert.ThrowsAsync<AttachmentException>(() =>
+            Client(new FakeHandler(status, "secret-body")).SendWithFilesAsync("session_01abc", "x", [Pic]));
+        Assert.Contains(status is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden ? "HTTP 401 or 403" : $"HTTP {(int)status}", e.Message);
+        Assert.Contains("not sent", e.Message);
+        Assert.DoesNotContain("secret-body", e.Message);
+    }
+
+    [Fact]
+    public async Task SendWithFiles_RejectsBadSessionId_AndNoFiles_WithoutCallingTheApi()
+    {
+        var h = new FakeHandler();
+        await Assert.ThrowsAsync<ArgumentException>(() => Client(h).SendWithFilesAsync("cse_../x", "x", [Pic]));
+        await Assert.ThrowsAsync<ArgumentException>(() => Client(h).SendWithFilesAsync("session_01abc", "x", []));
+        Assert.Empty(h.Requests);
+    }
+
     [Fact]
     public async Task AnswerQuestion_RejectsBadSessionId()
     {

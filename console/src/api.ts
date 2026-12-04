@@ -46,7 +46,7 @@ export const dismissLaunch = (pendingId: string) => call<void>("POST", `/api/hub
 export const sendMessage = (sessionId: string, text: string, fileIds?: string[]) =>
   call<void>("POST", `/api/hub/sessions/${enc(sessionId)}/message`, fileIds?.length ? { text, fileIds } : { text });
 export interface UploadedFile { id: string; name: string; mimeType: string; size: number }
-/** Uploads one attachment (the runtime puts it in the Files API for an hour); send its `id` with the message or answer. */
+/** Uploads one attachment (the runtime uploads it to Claude and holds its id for up to an hour); send its `id` with the message or answer. */
 export const uploadFile = async (file: File): Promise<UploadedFile> => {
   const form = new FormData();
   form.append("file", file, file.name);
