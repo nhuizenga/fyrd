@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   runDir, readServerFile, writeServerFile, removeServerFile,
   isServerAlive, findFreePort, needsConsoleBuild, tokenWarning, gitHubLine, statusLine, readHubState,
-  readSessionSkills, sessionSkillsLine, serverLaunch, toolMissing, findOnPath, pluginVersion, checkTool,
+  readSessionSkills, sessionSkillsLine, serverLaunch, toolMissing, findOnPath, pluginVersion, checkTool, isPluginShim, installTool,
 } from "./lib.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -66,17 +66,27 @@ async function up() {
     run("dotnet", ["build", "runtime/src/Fyrd.Server", "-c", "Release"], repoRoot);
   } else {
     // The plugin zip has no runtime source: run the fyrd tool, but only once it has said it is Fyrd at this version.
+    // When it is missing or at another version, install or update it from this version's release first (unless
+    // FYRD_NO_TOOL_INSTALL=1); a `fyrd` that is not the Fyrd tool is refused, never replaced.
     const version = pluginVersion(repoRoot);
-    launch.cmd = findOnPath(launch.cmd);
-    if (!launch.cmd) {
-      console.error(toolMissing(version));
+    const find = () => findOnPath("fyrd", process.env, process.platform, fs.existsSync, undefined, isPluginShim);
+    const checkFound = (cmd) => (cmd ? checkTool(cmd, version) : null);
+    let cmd = find();
+    let check = checkFound(cmd);
+    if (!check?.ok && process.env.FYRD_NO_TOOL_INSTALL !== "1") {
+      const installed = await installTool(version, check);
+      if (!installed.ok) {
+        console.error(installed.message);
+        process.exit(1);
+      }
+      cmd = find();
+      check = checkFound(cmd);
+    }
+    if (!check?.ok) {
+      console.error(check ? check.message : toolMissing(version));
       process.exit(1);
     }
-    const check = checkTool(launch.cmd, version);
-    if (!check.ok) {
-      console.error(check.message);
-      process.exit(1);
-    }
+    launch.cmd = cmd;
   }
 
   fs.mkdirSync(dir, { recursive: true });
