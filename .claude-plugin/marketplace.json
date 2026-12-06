@@ -1,0 +1,17 @@
+{
+  "name": "fyrd",
+  "owner": {
+    "name": "nhuizenga"
+  },
+  "plugins": [
+    {
+      "name": "fyrd",
+      "source": {
+        "source": "archive",
+        "url": "https://github.com/nhuizenga/fyrd/releases/download/v0.2.75/fyrd-plugin-0.2.75.zip",
+        "sha256": "b9d209e9802cb7d32a18e9b38c28d03947be77b89d307bfe7cd9a2e96c96b53a"
+      },
+      "description": "Build software with an army of specialized agents, managed from a one-click console."
+    }
+  ]
+}
