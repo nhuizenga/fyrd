@@ -34,6 +34,64 @@ function Get-PluginZipName {
     "fyrd-plugin-$Version.zip"
 }
 
+# The release's marketplace asset. Its name has no version, so the newest release's copy is always at
+# https://github.com/<repo>/releases/latest/download/marketplace.json.
+function Get-MarketplaceName { 'marketplace.json' }
+
+# Where GitHub serves a release asset.
+function Get-ReleaseAssetUrl {
+    param([Parameter(Mandatory)][string]$Repo, [Parameter(Mandatory)][string]$Tag, [Parameter(Mandatory)][string]$Name)
+    if ($Repo -notmatch $script:RepoPattern) { throw "Repo must be owner/name, not '$Repo'." }
+    if ($Tag -cnotmatch $script:TagPattern) { throw "Tag must be vMAJOR.MINOR.PATCH, not '$Tag'." }
+    "https://github.com/$Repo/releases/download/$Tag/$Name"
+}
+
+function Get-FileSha256 {
+    param([Parameter(Mandatory)][string]$Path)
+    (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+# The release's marketplace.json: the repo's own .claude-plugin/marketplace.json with each plugin's source replaced by
+# an archive source, the plugin zip this release publishes and its sha256. Returns the JSON text.
+function New-ReleaseMarketplace {
+    param(
+        [Parameter(Mandatory)][string]$Template,
+        [Parameter(Mandatory)][string]$Repo,
+        [Parameter(Mandatory)][string]$Tag,
+        [Parameter(Mandatory)][string]$ZipPath
+    )
+    if ($Tag -cnotmatch $script:TagPattern) { throw "Tag must be vMAJOR.MINOR.PATCH, not '$Tag'." }
+    $marketplace = Get-Content -LiteralPath $Template -Raw | ConvertFrom-Json
+    $plugins = @($marketplace.plugins)
+    if ($plugins.Count -ne 1 -or $plugins[0].name -ne 'fyrd') {
+        throw "$Template must list exactly one plugin, fyrd; the release has one plugin zip."
+    }
+    $url = Get-ReleaseAssetUrl -Repo $Repo -Tag $Tag -Name (Get-PluginZipName -Version $Tag.Substring(1))
+    $plugins[0].source = [ordered]@{ source = 'archive'; url = $url; sha256 = (Get-FileSha256 -Path $ZipPath) }
+    $marketplace | ConvertTo-Json -Depth 10
+}
+
+# Throws unless the marketplace.json at $Path points its one plugin, fyrd, at this release's plugin zip ($ZipPath) by
+# URL and sha256.
+function Assert-ReleaseMarketplace {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Repo,
+        [Parameter(Mandatory)][string]$Tag,
+        [Parameter(Mandatory)][string]$ZipPath
+    )
+    try { $marketplace = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json }
+    catch { throw "$Path is not valid JSON: $($_.Exception.Message)" }
+    $plugins = @($marketplace.plugins)
+    if ($plugins.Count -ne 1 -or $plugins[0].name -ne 'fyrd') { throw "$Path must list exactly one plugin, fyrd." }
+    $source = $plugins[0].source
+    $url = Get-ReleaseAssetUrl -Repo $Repo -Tag $Tag -Name (Get-PluginZipName -Version $Tag.Substring(1))
+    $sha256 = Get-FileSha256 -Path $ZipPath
+    if ($source.source -ne 'archive' -or $source.url -cne $url -or $source.sha256 -cne $sha256) {
+        throw "$Path must point fyrd at the archive $url with sha256 $sha256, not $($source | ConvertTo-Json -Compress)."
+    }
+}
+
 function Write-StepOutput {
     param([string]$Path, [Parameter(Mandatory)][hashtable]$Values)
     foreach ($key in $Values.Keys | Sort-Object) {

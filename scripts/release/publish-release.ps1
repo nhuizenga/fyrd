@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-Creates the GitHub Release for a plugin version, with the tool package and plugin zip as its assets.
+Creates the GitHub Release for a plugin version, with the tool package, plugin zip and marketplace.json as its assets.
 
 .DESCRIPTION
 First reads the tag (`gh api repos/<repo>/git/ref/tags/<tag>`, following an annotated tag to its commit). If the tag
@@ -10,9 +10,10 @@ publish that other commit under this version. If the tag is missing, or already 
 -Target. gh refuses when a release with that tag already exists, so a second run for the same version fails rather
 than replacing anything. Needs a GH_TOKEN with contents: write.
 
-The assets are the two files in -AssetDir named after the tag's version (fyrd.<version>.nupkg and
-fyrd-plugin-<version>.zip); the workflow downloads them there from the build job. Any other file in -AssetDir, or a
-missing one, stops it before it calls GitHub.
+The assets are the three files in -AssetDir for the tag's version (fyrd.<version>.nupkg, fyrd-plugin-<version>.zip
+and marketplace.json); the workflow downloads them there from the build job. Any other file in -AssetDir, or a missing
+one, stops it before it calls GitHub, and so does a marketplace.json that does not point at this release's zip by URL
+and sha256.
 
 It runs only gh and these scripts: no npm, dotnet or PSGallery code, so the workflow can run it in the one job that may
 write to the repo.
@@ -31,13 +32,13 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'release-common.ps1')
 
-# The two asset paths in $Dir for the tag's version. Throws if either is missing or the folder holds anything else.
+# The three asset paths in $Dir for the tag's version. Throws if either is missing or the folder holds anything else.
 function Get-ReleaseAssets {
     param([Parameter(Mandatory)][string]$Dir, [Parameter(Mandatory)][string]$Tag)
     if ($Tag -cnotmatch $script:TagPattern) { throw "Tag must be vMAJOR.MINOR.PATCH, not '$Tag'." }
     if (-not (Test-Path -LiteralPath $Dir -PathType Container)) { throw "Asset folder not found: $Dir" }
     $version = $Tag.Substring(1)
-    $expected = @((Get-ToolPackageName -Version $version), (Get-PluginZipName -Version $version))
+    $expected = @((Get-ToolPackageName -Version $version), (Get-PluginZipName -Version $version), (Get-MarketplaceName))
     $found = @(Get-ChildItem -LiteralPath $Dir -Force -Recurse | ForEach-Object {
             [IO.Path]::GetRelativePath($Dir, $_.FullName) -replace '\\', '/' })
     $extra = @($found | Where-Object { $_ -notin $expected })
@@ -112,6 +113,7 @@ function Assert-TagOnTarget {
 
 function Invoke-Main {
     $assets = @(Get-ReleaseAssets -Dir $AssetDir -Tag $Tag)
+    Assert-ReleaseMarketplace -Path $assets[2] -Repo $Repo -Tag $Tag -ZipPath $assets[1]
     $arguments = Get-ReleaseArguments -Repo $Repo -Tag $Tag -Target $Target -Assets $assets
     $state = Assert-TagOnTarget -Repo $Repo -Tag $Tag -Target $Target
     Write-Host "Tag ${Tag}: $state"
