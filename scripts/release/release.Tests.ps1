@@ -417,7 +417,8 @@ Describe 'Update-MarketplaceBranch' {
         @($tree).Count | Should -Be 1
         $tree[0].path | Should -Be '.claude-plugin/marketplace.json'
         $tree[0].content | Should -Be '{}'
-        @($script:calls[2].Body.parents).Count | Should -Be 0
+        # The JSON GitHub gets, as Invoke-GhApiJson serializes it: an empty array, never null.
+        ConvertTo-Json -InputObject $script:calls[2].Body -Depth 10 -Compress | Should -Match '"parents":\[\]'
         $script:calls[2].Body.message | Should -Be 'Marketplace for v1.2.3'
         $script:calls[3].Body.ref | Should -Be 'refs/heads/marketplace'
         $script:calls[3].Body.sha | Should -Be $script:commit
@@ -431,7 +432,8 @@ Describe 'Update-MarketplaceBranch' {
             'PATCH repos/o/r/git/refs/heads/marketplace'    = @{ ref = 'refs/heads/marketplace' }
         }
         Update-MarketplaceBranch -Repo 'o/r' -Branch 'marketplace' -Content '{}' -Message 'm' -Invoke $api | Should -Be 'updated'
-        $script:calls[3].Body.parents | Should -Be @($script:head)
+        # A one-element array, never a bare string.
+        ConvertTo-Json -InputObject $script:calls[3].Body -Depth 10 -Compress | Should -Match ('"parents":\["' + $script:head + '"\]')
         $script:calls[4].Call | Should -Be 'PATCH repos/o/r/git/refs/heads/marketplace'
         $script:calls[4].Body.sha | Should -Be $script:commit
         $script:calls[4].Body.force | Should -BeFalse

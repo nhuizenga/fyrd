@@ -75,7 +75,10 @@ function Update-MarketplaceBranch {
                 }) 'create the marketplace tree').sha)
     if ($head -and $tree -eq $headTree) { return 'unchanged' }
 
-    $parents = if ($head) { @($head) } else { @() }
+    # Assigned as typed arrays, not from an if expression: PowerShell unrolls an if's output, so @() would become $null
+    # and @($head) a bare string, and GitHub refuses both ("nil is not an array").
+    [string[]]$parents = @()
+    if ($head) { [string[]]$parents = @($head) }
     $commit = [string]((Read-Answer (& $Invoke 'POST' "repos/$Repo/git/commits" @{
                     message = $Message; tree = $tree; parents = $parents
                 }) 'create the marketplace commit').sha)
