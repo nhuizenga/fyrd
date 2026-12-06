@@ -112,6 +112,8 @@ public sealed class HubPromptTests : IDisposable
         Assert.Contains($"{Builder.Definition}\n\n<fyrd-version>0.2.73</fyrd-version></peasant-persona>", p);
         Assert.Equal(2, p.Split("<fyrd-version>").Length - 1);
         Assert.DoesNotContain("<fyrd-version>", HubPrompt.Instructions([Controller, Builder], Config, []), StringComparison.Ordinal);
+        Assert.Equal("", HubPrompt.VersionLine(" "));
+        Assert.Equal("\n\n<fyrd-version>0.2.73</fyrd-version>", HubPrompt.VersionLine(" 0.2.73 "));
     }
 
     /// <summary>The Controller persona's sentence about close tags names the escaping without being escaped itself.</summary>

@@ -314,7 +314,8 @@ public sealed class HubSeedTests : IDisposable
         foreach (var p in all.Where(p => p.Id != "controller")) Assert.Equal(expected, Bullet(p.Definition));
         var controller = Bullet(Get("controller").Definition);
         Assert.StartsWith(expected[..^1] + ": load the `fyrd:github` skill, mark the PR ready with `fyrd gh ready`", controller, StringComparison.Ordinal);
-        Assert.Contains("`fyrd gh merge <owner/repo> <n> --owner-approved --expected-head <the head its Validator and Reviewer last ran on>`", controller, StringComparison.Ordinal);
+        Assert.Contains("`fyrd gh auto-merge <owner/repo> <n> --owner-approved --expected-head <the head its Validator and Reviewer last ran on>`", controller, StringComparison.Ordinal);
+        Assert.DoesNotContain("`fyrd gh merge", controller, StringComparison.Ordinal);
         Assert.Contains("never with GraphQL or a raw merge call", controller, StringComparison.Ordinal);
     }
 
