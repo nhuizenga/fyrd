@@ -1,7 +1,8 @@
 # Publishes a GitHub Release for each new plugin version: on a push to main whose .claude-plugin/plugin.json version
 # has no release yet, runs every test suite, builds the fyrd dotnet tool (the console), the plugin zip and a
 # marketplace.json that installs the plugin from that zip in a read-only job, then attaches all three to a release
-# tagged and titled v<version> in a separate job that holds contents: write.
+# tagged and titled v<version> in a separate job that holds contents: write, which then commits the marketplace.json to
+# the marketplace branch (/plugin marketplace add <repo>@marketplace).
 # A push whose version is already released does nothing. See docs/releases.md.
 name: Release
 
@@ -113,3 +114,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.check.outputs.tag }}
         run: ./scripts/release/publish-release.ps1 -Tag $env:TAG -AssetDir assets
+      # After the release, so the zip the marketplace points at is already downloadable. Claude Code cannot add a
+      # marketplace from a github.com release URL (it clones any github.com URL), so it reads it from this branch.
+      - name: Point the marketplace branch at the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.check.outputs.tag }}
+        run: ./scripts/release/update-marketplace-branch.ps1 -Tag $env:TAG -AssetDir assets

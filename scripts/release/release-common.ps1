@@ -114,6 +114,17 @@ function Invoke-GhApi {
     [pscustomobject]@{ ExitCode = $code; Output = $output }
 }
 
+# Runs `gh api -X <method> <path>`, sending $Body (when given) as its JSON input, and returns its exit code and combined
+# output like Invoke-GhApi, which it resets $LASTEXITCODE for in the same way.
+function Invoke-GhApiJson {
+    param([Parameter(Mandatory)][string]$Method, [Parameter(Mandatory)][string]$Path, [object]$Body)
+    if ($null -eq $Body) { $output = & gh api -X $Method $Path 2>&1 | Out-String }
+    else { $output = ConvertTo-Json -InputObject $Body -Depth 10 -Compress | & gh api -X $Method $Path --input - 2>&1 | Out-String }
+    $code = $LASTEXITCODE
+    $global:LASTEXITCODE = 0
+    [pscustomobject]@{ ExitCode = $code; Output = $output }
+}
+
 # Runs a command in a folder and throws when it exits non-zero.
 function Invoke-Checked {
     param([string]$Dir, [string]$Command, [string[]]$Arguments)
