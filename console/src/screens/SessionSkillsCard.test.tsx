@@ -46,7 +46,8 @@ it("lists the skills and shows inline mode with the plugin script for the config
   expect(screen.getByText(/setup script of environment env_abc at claude\.ai\/code/)).toBeInTheDocument();
   expect(screen.getByText(/It installs the fyrd plugin from github\.com\/nhuizenga\/fyrd for sessions created afterwards\./)).toBeInTheDocument();
   // The owner learns how to replace a block from before the plugin.
-  expect(screen.getByText(/If the script has an older Fyrd block/)).toHaveTextContent("# >>> fyrd session skills to # <<< fyrd session skills <<<), replace it with this one.");
+  expect(screen.getByText(/If the script has an older Fyrd block/)).toHaveTextContent("# >>> fyrd plugin >>> to # <<< fyrd plugin <<<, or from before the plugin # >>> fyrd session skills to # <<< fyrd session skills <<<), replace it with this one.");
+  expect(screen.getByText(/The block doesn't change when you edit skills here/)).toHaveTextContent("it changes with each release (its # fyrd <version> line): after an update, copy it again and replace the old block, so the environment builds a new snapshot.");
   expect(screen.getByText("Confirm only after you saved the environment with the block in its setup script.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Stop using the script" })).not.toBeInTheDocument();
 });

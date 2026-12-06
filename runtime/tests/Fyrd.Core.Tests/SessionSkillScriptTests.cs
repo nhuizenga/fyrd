@@ -31,6 +31,19 @@ public sealed class SessionSkillScriptTests : IDisposable
     }
 
     [Fact]
+    public void Render_WithAVersion_HasTheMarkerLineUnderTheFirstLine_AndNoOtherChange()
+    {
+        var script = SessionSkillScript.Render("0.2.73");
+        var lines = script.Split('\n');
+        Assert.Equal("# >>> fyrd plugin >>>", lines[0]);
+        Assert.Equal("# fyrd 0.2.73", lines[1]);
+        Assert.Equal(SessionSkillScript.Render(), string.Join("\n", lines.Where((_, i) => i != 1)));
+        Assert.NotEqual(script, SessionSkillScript.Render("0.2.74"));
+        Assert.Equal(SessionSkillScript.Render(), SessionSkillScript.Render(" "));
+        Assert.Equal(SessionSkillScript.Render("0.2.73"), SessionSkillScript.Render(" 0.2.73 "));
+    }
+
+    [Fact]
     public void PluginSkillName_IsTheNameClaudeCodeGivesAPluginSkill() =>
         Assert.Equal("fyrd:stacked-pull-requests", SessionSkillScript.PluginSkillName("stacked-pull-requests"));
 

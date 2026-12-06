@@ -79,7 +79,7 @@ builder.Services.AddSingleton(sp => new SessionSkills(sp.GetRequiredService<Fyrd
 builder.Services.AddSingleton<HubMemory>();
 builder.Services.AddSingleton<PendingMemory>();
 builder.Services.AddSingleton<ControllerRegistry>();
-builder.Services.AddSingleton<ControllerManager>();
+builder.Services.AddSingleton(sp => ActivatorUtilities.CreateInstance<ControllerManager>(sp, ServerVersion.Current));
 builder.Services.AddSingleton<HubState>();
 builder.Services.AddSingleton<NotificationDismissals>();
 builder.Services.AddSingleton<SessionPullRequests>();
