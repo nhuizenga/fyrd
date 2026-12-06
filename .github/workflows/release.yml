@@ -1,6 +1,7 @@
 # Publishes a GitHub Release for each new plugin version: on a push to main whose .claude-plugin/plugin.json version
-# has no release yet, runs every test suite, builds the fyrd dotnet tool (the console) and the plugin zip in a read-only
-# job, then attaches both to a release tagged and titled v<version> in a separate job that holds contents: write.
+# has no release yet, runs every test suite, builds the fyrd dotnet tool (the console), the plugin zip and a
+# marketplace.json that installs the plugin from that zip in a read-only job, then attaches all three to a release
+# tagged and titled v<version> in a separate job that holds contents: write.
 # A push whose version is already released does nothing. See docs/releases.md.
 name: Release
 
@@ -41,7 +42,7 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
         run: ./scripts/release/release-exists.ps1 -Tag $env:TAG
 
-  # Runs every test suite and builds both assets with a read-only token. npm, NuGet and PSGallery code (npm ci,
+  # Runs every test suite and builds the three assets with a read-only token. npm, NuGet and PSGallery code (npm ci,
   # dotnet restore and pack, Install-Module Pester) runs only here, never in the job that can write to the repo.
   build:
     name: Test and build ${{ needs.check.outputs.tag }}
@@ -73,12 +74,18 @@ jobs:
       - id: zip
         name: Build the plugin zip
         run: ./scripts/release/build-plugin-zip.ps1 -OutDir out
+      - id: marketplace
+        name: Build the release marketplace
+        env:
+          ZIP: ${{ steps.zip.outputs.path }}
+        run: ./scripts/release/build-marketplace.ps1 -ZipPath $env:ZIP -OutDir out
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-assets
           path: |
             ${{ steps.tool.outputs.path }}
             ${{ steps.zip.outputs.path }}
+            ${{ steps.marketplace.outputs.path }}
           if-no-files-found: error
           retention-days: 7
 

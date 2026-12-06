@@ -1,19 +1,20 @@
 # Releases
 
 Each plugin version is published as a GitHub Release, tagged and titled `v<version>` after the `version` in
-`.claude-plugin/plugin.json` (version 0.2.58 is release `v0.2.58`). Versions before 0.2.58 have no release. A release has two assets:
+`.claude-plugin/plugin.json` (version 0.2.58 is release `v0.2.58`). Versions before 0.2.58 have no release. A release has three assets (releases before 0.2.73 have only the first two):
 
 | Asset | What it is |
 | --- | --- |
 | `fyrd.<version>.nupkg` | The Fyrd console as a dotnet tool: the Fyrd.Server backend with the built React console, the skills and the session-skills guide. Its command is `fyrd`. |
 | `fyrd-plugin-<version>.zip` | The Claude Code plugin's files, at the zip's root (see [What the plugin zip holds](#what-the-plugin-zip-holds)). |
+| `marketplace.json` | A Claude Code marketplace that installs the plugin from this release's zip (see [Install the plugin from releases](#install-the-plugin-from-releases)). |
 
 ## When a release is made
 
 `.github/workflows/release.yml` runs on every push to `main`. It reads the plugin version and asks GitHub whether a
 release with that tag exists. If one does, it stops there. If not, it runs every test suite
 (`scripts/release/invoke-all-tests.ps1`: the .NET tests, the node script tests, the console's `tsc -b` and vitest
-tests, and the Pester tests), builds both assets and creates the release on the pushed commit, with notes GitHub
+tests, and the Pester tests), builds the assets and creates the release on the pushed commit, with notes GitHub
 generates from the merged pull requests. A failing test stops the run before anything is built or published. So a release is made when a pull request
 that bumps the version merges (the version is bumped once per pull request into `main`, see `CLAUDE.md`), and a push
 that does not bump it releases nothing. If the check cannot tell (any answer but found or 404), the run fails instead
@@ -33,12 +34,12 @@ The workflow has no secrets: it uses the run's own `GITHUB_TOKEN`. It has three 
 | Job | Token | Runs |
 | --- | --- | --- |
 | `check` | `contents: read` | `plugin-version.ps1` and `release-exists.ps1` |
-| `build` | `contents: read` | the tests, `build-tool-package.ps1` and `build-plugin-zip.ps1`, then uploads both assets as the `release-assets` artifact |
+| `build` | `contents: read` | the tests, `build-tool-package.ps1`, `build-plugin-zip.ps1` and `build-marketplace.ps1`, then uploads the three assets as the `release-assets` artifact |
 | `publish` | `contents: write` | downloads `release-assets` and runs `publish-release.ps1` |
 
 Everything that runs code from npm, NuGet or PSGallery (`npm ci`, the restore in `dotnet pack` and `dotnet test`,
 installing Pester) is in `build`, which cannot write to the repository. `publish` runs only `gh` and the release
-scripts, and refuses an artifact that holds anything but the two assets named after the version. Actions are pinned by
+scripts, and refuses an artifact that holds anything but the three assets for the version, or whose `marketplace.json` does not point at the zip beside it by URL and sha256. Actions are pinned by
 commit SHA, and the tests pin Pester 6.2.0.
 
 `publish-release.ps1` reads the tag before it creates the release. If `v<version>` already exists on another commit
@@ -72,9 +73,27 @@ dotnet tool update --global fyrd --version <version> --source <folder> --allow-d
 serves the console, skills and guide that came in its package; the environment variables in the README's
 Configuration section apply as they do to `/fyrd:up`.
 
-## Install the plugin from a release
+## Install the plugin from releases
 
-Unzip `fyrd-plugin-<version>.zip` into a folder, then in Claude Code:
+Add the marketplace that every release carries, from the newest release:
+
+```
+/plugin marketplace add https://github.com/nhuizenga/fyrd/releases/latest/download/marketplace.json
+/plugin install fyrd@fyrd
+```
+
+(If the git marketplace is already added as `fyrd`, run `/plugin marketplace remove fyrd` first: both are named
+`fyrd`.) Its one plugin has an `archive` source: the URL of that release's `fyrd-plugin-<version>.zip` and the zip's
+sha256, which Claude Code checks before installing. `releases/latest/download/marketplace.json` always answers with the
+newest release's copy, so updating works as it does from the repository: `/plugin marketplace update fyrd`, then
+`claude plugin update fyrd@fyrd`. You get only released versions, each one after every test suite passed. To pin a
+version, add `https://github.com/nhuizenga/fyrd/releases/download/v<version>/marketplace.json` instead.
+
+`build-marketplace.ps1` writes it from the repository's own `.claude-plugin/marketplace.json`, replacing the plugin's
+`"./"` source with the archive source. The repository's file keeps `"./"`, so a clone, and the unzipped plugin, still
+work as marketplaces.
+
+Or unzip `fyrd-plugin-<version>.zip` into a folder, then in Claude Code:
 
 ```
 /plugin marketplace add <that folder>
@@ -120,15 +139,17 @@ The workflow runs PowerShell scripts in `scripts/release/`, so each step can be 
 | `release-exists.ps1` | Asks GitHub (read-only) whether the tag's release exists; writes `exists` |
 | `build-tool-package.ps1` | Builds the console, packs `runtime/src/Fyrd.Server` and checks the package holds the `fyrd` command at the plugin version with the console, skills and guide; writes `path` |
 | `build-plugin-zip.ps1` | Zips the plugin files; writes `path` |
+| `build-marketplace.ps1` | Writes `marketplace.json`, pointing the plugin at the zip's release URL with its sha256; writes `path` |
 | `invoke-all-tests.ps1` | Runs every test suite, stopping at the first failure |
 | `invoke-tests.ps1` | Runs the Pester tests under `scripts/` with Pester 6.2.0 |
-| `publish-release.ps1` | Checks the tag is missing or on the pushed commit, then runs `gh release create` with both assets |
+| `publish-release.ps1` | Checks the tag is missing or on the pushed commit, and that `marketplace.json` points at the zip, then runs `gh release create` with the three assets |
 
-To build both assets locally into `out/` (ignored by git) without publishing anything:
+To build the assets locally into `out/` (ignored by git) without publishing anything:
 
 ```
 pwsh ./scripts/release/build-tool-package.ps1 -OutDir out
 pwsh ./scripts/release/build-plugin-zip.ps1 -OutDir out
+pwsh ./scripts/release/build-marketplace.ps1 -Repo nhuizenga/fyrd -ZipPath out/fyrd-plugin-<version>.zip -OutDir out
 ```
 
 Both read your working tree: the tool package packs it as it is, and the zip takes the files git tracks with their

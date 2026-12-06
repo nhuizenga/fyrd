@@ -22,6 +22,19 @@ BeforeAll {
         finally { $zip.Dispose() }
     }
 
+    # A release asset folder for 1.2.3 in o/r: the tool package, a plugin zip and a marketplace.json that points at it.
+    function New-TestAssets {
+        param([string]$Name = "assets-$([guid]::NewGuid().ToString('N'))")
+        $d = Join-Path $TestDrive $Name
+        New-Item -ItemType Directory $d | Out-Null
+        'x' | Set-Content (Join-Path $d 'fyrd.1.2.3.nupkg'); 'zip' | Set-Content (Join-Path $d 'fyrd-plugin-1.2.3.zip')
+        $template = Join-Path $TestDrive "template-$([guid]::NewGuid().ToString('N')).json"
+        '{ "name": "fyrd", "owner": { "name": "o" }, "plugins": [ { "name": "fyrd", "source": "./", "description": "d" } ] }' | Set-Content $template
+        New-ReleaseMarketplace -Template $template -Repo 'o/r' -Tag 'v1.2.3' -ZipPath (Join-Path $d 'fyrd-plugin-1.2.3.zip') |
+            Set-Content (Join-Path $d 'marketplace.json')
+        $d
+    }
+
     function New-ToolEntries {
         param([string]$Id = 'fyrd', [string]$Version = '1.2.3', [string]$Command = 'fyrd')
         $e = @{
@@ -282,25 +295,91 @@ Describe 'Assert-TagOnTarget' {
 }
 
 Describe 'Get-ReleaseAssets' {
-    It 'returns the tool package and plugin zip named after the tag''s version' {
-        $d = Join-Path $TestDrive 'good'; New-Item -ItemType Directory $d | Out-Null
-        'x' | Set-Content (Join-Path $d 'fyrd.1.2.3.nupkg'); 'x' | Set-Content (Join-Path $d 'fyrd-plugin-1.2.3.zip')
-        Get-ReleaseAssets -Dir $d -Tag 'v1.2.3' | Should -Be @((Join-Path $d 'fyrd.1.2.3.nupkg'), (Join-Path $d 'fyrd-plugin-1.2.3.zip'))
+    It 'returns the tool package, plugin zip and marketplace named after the tag''s version' {
+        $d = New-TestAssets -Name 'good'
+        Get-ReleaseAssets -Dir $d -Tag 'v1.2.3' |
+            Should -Be @((Join-Path $d 'fyrd.1.2.3.nupkg'), (Join-Path $d 'fyrd-plugin-1.2.3.zip'), (Join-Path $d 'marketplace.json'))
     }
     It 'refuses a missing asset or one for another version' {
-        $d = Join-Path $TestDrive 'old'; New-Item -ItemType Directory $d | Out-Null
-        'x' | Set-Content (Join-Path $d 'fyrd.1.2.2.nupkg'); 'x' | Set-Content (Join-Path $d 'fyrd-plugin-1.2.3.zip')
+        $d = New-TestAssets -Name 'old'
+        Rename-Item (Join-Path $d 'fyrd.1.2.3.nupkg') 'fyrd.1.2.2.nupkg'
         { Get-ReleaseAssets -Dir $d -Tag 'v1.2.3' } | Should -Throw '*missing: fyrd.1.2.3.nupkg extra: fyrd.1.2.2.nupkg*'
     }
+    It 'refuses a missing marketplace' {
+        $d = New-TestAssets -Name 'nomarket'
+        Remove-Item (Join-Path $d 'marketplace.json')
+        { Get-ReleaseAssets -Dir $d -Tag 'v1.2.3' } | Should -Throw '*missing: marketplace.json*'
+    }
     It 'refuses any extra file, even in a subfolder' {
-        $d = Join-Path $TestDrive 'extra'; New-Item -ItemType Directory (Join-Path $d 'sub') | Out-Null
-        'x' | Set-Content (Join-Path $d 'fyrd.1.2.3.nupkg'); 'x' | Set-Content (Join-Path $d 'fyrd-plugin-1.2.3.zip')
+        $d = New-TestAssets -Name 'extra'
+        New-Item -ItemType Directory (Join-Path $d 'sub') | Out-Null
         'x' | Set-Content (Join-Path $d 'sub/evil.sh')
         { Get-ReleaseAssets -Dir $d -Tag 'v1.2.3' } | Should -Throw '*extra: sub, sub/evil.sh*'
     }
     It 'refuses a missing folder or a bad tag' {
         { Get-ReleaseAssets -Dir (Join-Path $TestDrive 'nope') -Tag 'v1.2.3' } | Should -Throw '*not found*'
         { Get-ReleaseAssets -Dir $TestDrive -Tag 'v1.2' } | Should -Throw '*vMAJOR*'
+    }
+}
+
+Describe 'New-ReleaseMarketplace' {
+    BeforeAll {
+        $script:zip = Join-Path $TestDrive 'fyrd-plugin-1.2.3.zip'
+        'zip' | Set-Content $script:zip
+        $script:sha = (Get-FileHash $script:zip -Algorithm SHA256).Hash.ToLowerInvariant()
+        $script:own = Join-Path $PSScriptRoot '../../.claude-plugin/marketplace.json'
+    }
+    It 'points the repo''s own marketplace at the release zip, keeping its name, owner and description' {
+        $m = New-ReleaseMarketplace -Template $script:own -Repo 'o/r' -Tag 'v1.2.3' -ZipPath $script:zip | ConvertFrom-Json
+        $own = Get-Content $script:own -Raw | ConvertFrom-Json
+        $m.name | Should -Be $own.name
+        $m.owner.name | Should -Be $own.owner.name
+        @($m.plugins).Count | Should -Be 1
+        $m.plugins[0].name | Should -Be 'fyrd'
+        $m.plugins[0].description | Should -Be $own.plugins[0].description
+        $m.plugins[0].source.source | Should -Be 'archive'
+        $m.plugins[0].source.url | Should -Be 'https://github.com/o/r/releases/download/v1.2.3/fyrd-plugin-1.2.3.zip'
+        $m.plugins[0].source.sha256 | Should -Be $script:sha
+    }
+    It 'refuses a template that lists another plugin, or more than one' {
+        $t = Join-Path $TestDrive 'two.json'
+        '{ "name": "fyrd", "plugins": [ { "name": "fyrd", "source": "./" }, { "name": "other", "source": "./x" } ] }' | Set-Content $t
+        { New-ReleaseMarketplace -Template $t -Repo 'o/r' -Tag 'v1.2.3' -ZipPath $script:zip } | Should -Throw '*exactly one plugin*'
+    }
+    It 'refuses a bad repo or tag' {
+        { New-ReleaseMarketplace -Template $script:own -Repo 'o/r/../x' -Tag 'v1.2.3' -ZipPath $script:zip } | Should -Throw '*owner/name*'
+        { New-ReleaseMarketplace -Template $script:own -Repo 'o/r' -Tag '1.2.3' -ZipPath $script:zip } | Should -Throw '*vMAJOR*'
+    }
+}
+
+Describe 'Assert-ReleaseMarketplace' {
+    It 'accepts a marketplace built for the zip' {
+        $d = New-TestAssets
+        { Assert-ReleaseMarketplace -Path (Join-Path $d 'marketplace.json') -Repo 'o/r' -Tag 'v1.2.3' -ZipPath (Join-Path $d 'fyrd-plugin-1.2.3.zip') } |
+            Should -Not -Throw
+    }
+    It 'refuses it when the zip has changed since' {
+        $d = New-TestAssets
+        'other' | Set-Content (Join-Path $d 'fyrd-plugin-1.2.3.zip')
+        { Assert-ReleaseMarketplace -Path (Join-Path $d 'marketplace.json') -Repo 'o/r' -Tag 'v1.2.3' -ZipPath (Join-Path $d 'fyrd-plugin-1.2.3.zip') } |
+            Should -Throw '*must point fyrd at the archive*'
+    }
+    It 'refuses it for another repo or tag' {
+        $d = New-TestAssets
+        $m = Join-Path $d 'marketplace.json'; $z = Join-Path $d 'fyrd-plugin-1.2.3.zip'
+        { Assert-ReleaseMarketplace -Path $m -Repo 'o/other' -Tag 'v1.2.3' -ZipPath $z } | Should -Throw '*must point fyrd at the archive*'
+        { Assert-ReleaseMarketplace -Path $m -Repo 'o/r' -Tag 'v1.2.4' -ZipPath $z } | Should -Throw '*must point fyrd at the archive*'
+    }
+    It 'refuses invalid JSON or a relative source' {
+        $d = New-TestAssets
+        $m = Join-Path $d 'marketplace.json'; $z = Join-Path $d 'fyrd-plugin-1.2.3.zip'
+        '{ "name": "fyrd", "plugins": [ { "name": "fyrd", "source": "./" } ] }' | Set-Content $m
+        { Assert-ReleaseMarketplace -Path $m -Repo 'o/r' -Tag 'v1.2.3' -ZipPath $z } | Should -Throw '*must point fyrd at the archive*'
+        'not json' | Set-Content $m
+        { Assert-ReleaseMarketplace -Path $m -Repo 'o/r' -Tag 'v1.2.3' -ZipPath $z } | Should -Throw '*not valid JSON*'
+    }
+    It 'names the marketplace without a version, so releases/latest/download finds it' {
+        Get-MarketplaceName | Should -Be 'marketplace.json'
     }
 }
 
@@ -441,11 +520,35 @@ Describe 'The workflow steps, run as the Actions runner runs them' {
     BeforeAll {
         $script:existsRun = './scripts/release/release-exists.ps1 -Tag $env:TAG'
         $script:publishRun = './scripts/release/publish-release.ps1 -Tag $env:TAG -AssetDir assets'
+        $script:marketplaceRun = './scripts/release/build-marketplace.ps1 -ZipPath $env:ZIP -OutDir out'
     }
     It 'tests the workflow''s own run lines' {
         $script:WorkflowRuns | Should -Contain './scripts/release/plugin-version.ps1'
         $script:WorkflowRuns | Should -Contain $script:existsRun
         $script:WorkflowRuns | Should -Contain $script:publishRun
+        $script:WorkflowRuns | Should -Contain $script:marketplaceRun
+    }
+    It 'build-marketplace exits 0 and writes a marketplace that points at the zip' {
+        $version = Get-PluginVersion -Path (Join-Path $PSScriptRoot '../../.claude-plugin/plugin.json')
+        $zip = Join-Path $TestDrive "zip-$([guid]::NewGuid().ToString('N'))/fyrd-plugin-$version.zip"
+        New-Item -ItemType Directory (Split-Path $zip) | Out-Null
+        'zip' | Set-Content $zip
+        $out = Join-Path $TestDrive "out-$([guid]::NewGuid().ToString('N'))"
+        # The workflow writes to out/ in the checkout; the test writes to its own folder with the same run line.
+        $run = $script:marketplaceRun -replace '-OutDir out$', "-OutDir '$out'"
+        $r = Invoke-RunnerStep -Run $run -Environment @{ ZIP = $zip }
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        $r.Outputs.path | Should -Be (Join-Path (Resolve-Path $out).Path 'marketplace.json')
+        { Assert-ReleaseMarketplace -Path $r.Outputs.path -Repo 'o/r' -Tag "v$version" -ZipPath $zip } | Should -Not -Throw
+    }
+    It 'build-marketplace fails the step on a zip for another version' {
+        $zip = Join-Path $TestDrive "zip-$([guid]::NewGuid().ToString('N'))/fyrd-plugin-0.0.1.zip"
+        New-Item -ItemType Directory (Split-Path $zip) | Out-Null
+        'zip' | Set-Content $zip
+        $run = $script:marketplaceRun -replace '-OutDir out$', "-OutDir '$(Join-Path $TestDrive 'out-bad')'"
+        $r = Invoke-RunnerStep -Run $run -Environment @{ ZIP = $zip }
+        $r.ExitCode | Should -Not -Be 0
+        $r.Output | Should -Match 'is not the plugin zip'
     }
     It 'plugin-version exits 0 with the repo''s version and tag' {
         $r = Invoke-RunnerStep -Run './scripts/release/plugin-version.ps1'
@@ -477,9 +580,7 @@ Describe 'The workflow steps, run as the Actions runner runs them' {
             @{ Args = 'api repos/o/r/git/ref/tags/v1.2.3'; Stderr = $script:NotFound; Exit = 1 }
             @{ Args = 'release create v1.2.3'; Stdout = 'https://github.com/o/r/releases/tag/v1.2.3'; Exit = 0 }
         )
-        $assets = Join-Path $TestDrive "assets-$([guid]::NewGuid().ToString('N'))"
-        New-Item -ItemType Directory $assets | Out-Null
-        'x' | Set-Content (Join-Path $assets 'fyrd.1.2.3.nupkg'); 'x' | Set-Content (Join-Path $assets 'fyrd-plugin-1.2.3.zip')
+        $assets = New-TestAssets
         # The workflow passes a relative -AssetDir; the test passes its own folder with the same run line.
         $run = $script:publishRun -replace '-AssetDir assets$', "-AssetDir '$assets'"
         $r = Invoke-RunnerStep -Run $run -Environment @{ TAG = 'v1.2.3'; GITHUB_SHA = 'a' * 40 } -Path $stub
@@ -489,14 +590,22 @@ Describe 'The workflow steps, run as the Actions runner runs them' {
         $calls[1] | Should -BeLike "release create v1.2.3 * --repo o/r --title v1.2.3 --target $('a' * 40) --generate-notes"
         $calls.Count | Should -Be 2
     }
+    It 'publish-release fails the step, before calling GitHub, when the marketplace does not match the zip' {
+        $stub = New-StubGh @(@{ Args = 'api repos/o/r/git/ref/tags/v1.2.3'; Stderr = $script:NotFound; Exit = 1 })
+        $assets = New-TestAssets
+        'changed' | Set-Content (Join-Path $assets 'fyrd-plugin-1.2.3.zip')
+        $run = $script:publishRun -replace '-AssetDir assets$', "-AssetDir '$assets'"
+        $r = Invoke-RunnerStep -Run $run -Environment @{ TAG = 'v1.2.3'; GITHUB_SHA = 'a' * 40 } -Path $stub
+        $r.ExitCode | Should -Not -Be 0
+        $r.Output | Should -Match 'must point fyrd at the archive'
+        Test-Path (Join-Path $stub 'calls.log') | Should -BeFalse
+    }
     It 'publish-release fails the step when gh release create fails' {
         $stub = New-StubGh @(
             @{ Args = 'api repos/o/r/git/ref/tags/v1.2.3'; Stderr = $script:NotFound; Exit = 1 }
             @{ Args = 'release create v1.2.3'; Stderr = 'a release with the same tag name already exists'; Exit = 1 }
         )
-        $assets = Join-Path $TestDrive "assets-$([guid]::NewGuid().ToString('N'))"
-        New-Item -ItemType Directory $assets | Out-Null
-        'x' | Set-Content (Join-Path $assets 'fyrd.1.2.3.nupkg'); 'x' | Set-Content (Join-Path $assets 'fyrd-plugin-1.2.3.zip')
+        $assets = New-TestAssets
         $run = $script:publishRun -replace '-AssetDir assets$', "-AssetDir '$assets'"
         $r = Invoke-RunnerStep -Run $run -Environment @{ TAG = 'v1.2.3'; GITHUB_SHA = 'a' * 40 } -Path $stub
         $r.ExitCode | Should -Not -Be 0
