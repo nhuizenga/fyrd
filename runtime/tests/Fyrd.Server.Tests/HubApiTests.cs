@@ -230,6 +230,25 @@ public class HubApiTests
             ["fyrd-hub", "fyrd-role-" + role, "fyrd-parent-" + (parent ?? "none")]) { ParentId = parent, Standing = standing };
 
     [Fact]
+    public async Task State_ChildViews_CarryParentIdAndStandingOnTheWire()
+    {
+        // The console nests a session under its controller only by this `parentId` (and lists `standing` ones apart), so the
+        // JSON the server sends must keep both names.
+        using var f = new FyrdFactory();
+        f.Services.GetRequiredService<HubState>().Publish([Controller("session_c1"), ChildView("session_b1", "session_c1"),
+            ChildView("session_t", null, "tuner", standing: true), ChildView("session_o", null)], []);
+
+        var sessions = (await ReadJson(await f.CreateClient().GetAsync("/api/hub/state"))).GetProperty("sessions");
+
+        JsonElement Of(string id) => sessions.EnumerateArray().Single(s => s.GetProperty("id").GetString() == id);
+        Assert.Equal("session_c1", Of("session_b1").GetProperty("parentId").GetString());
+        Assert.False(Of("session_b1").GetProperty("standing").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, Of("session_c1").GetProperty("parentId").ValueKind);
+        Assert.Equal(JsonValueKind.Null, Of("session_o").GetProperty("parentId").ValueKind);
+        Assert.True(Of("session_t").GetProperty("standing").GetBoolean());
+    }
+
+    [Fact]
     public async Task Archive_Controller_ArchivesItThenItsChildren()
     {
         using var f = new FyrdFactory();

@@ -28,6 +28,34 @@ test("controllers nest their children; Standing and Unassigned sit below", async
   await expect(page.getByRole("heading", { name: "reviewer-b1" })).toBeVisible();
 });
 
+test("several swarms nest each controller's own children, orphans stay out of every swarm", async ({ page }) => {
+  const ago = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+  const controller = (n: number, summary: string) =>
+    session({ id: `session_ctl${n}`, title: `controller-${n}`, role: "controller", parentId: null, summary, tags: ["fyrd-hub", "fyrd-role-controller"], lastActivity: ago(n) });
+  const child = (n: number, role: string, name: string) =>
+    session({ id: `session_k${n}${role}${name}`, title: `${role}-${name}`, role, parentId: `session_ctl${n}`, lastActivity: ago(n) });
+  const sessions = [
+    controller(1, "Ship the prime sieve"), child(1, "builder", "sieve-core"), child(1, "builder", "sieve-docs"), child(1, "reviewer", "sieve"),
+    controller(2, "Fix the dbt lint"), child(2, "builder", "lint-rules"), child(2, "validator", "lint"),
+    controller(3, "Migrate the billing job"), child(3, "builder", "billing-a"), child(3, "builder", "billing-b"), child(3, "investigator", "billing"),
+    session({ id: "session_orphan1", title: "builder-legacy", parentId: null }),
+    session({ id: "session_orphan2", title: "reviewer-handmade", role: "reviewer", parentId: null }),
+    session({ id: "session_gone", title: "builder-lost", parentId: "session_archivedctl" }),
+    session({ id: "session_tuner", title: "tuner", role: "tuner", parentId: null, standing: true }),
+  ];
+  await mockApi(page, { sessions });
+  await page.goto("/#/sessions");
+  const list = page.getByRole("complementary", { name: "Session list" });
+  await expect(list.locator("section.swarm")).toHaveCount(3);
+  const titles = (name: string) => list.getByRole("list", { name: `${name} sessions` }).locator(".session-row-title").allTextContents();
+  expect((await titles("controller-1")).sort()).toEqual(["builder-sieve-core", "builder-sieve-docs", "reviewer-sieve"]);
+  expect((await titles("controller-2")).sort()).toEqual(["builder-lint-rules", "validator-lint"]);
+  expect((await titles("controller-3")).sort()).toEqual(["builder-billing-a", "builder-billing-b", "investigator-billing"]);
+  // Nothing is flat: every session row sits in a swarm, Standing or Unassigned, and only the controllers sit outside a child list.
+  await expect(list.locator("section.session-group").nth(1).locator(".session-row-title")).toHaveText(["builder-legacy", "builder-lost", "reviewer-handmade"]);
+  await expect(list.locator("section.swarm ul.swarm-children")).toHaveCount(3);
+});
+
 test("a collapsed controller shows its child count, remembered across reloads", async ({ page }) => {
   await mockApi(page, { sessions: S });
   await page.goto("/#/sessions");
