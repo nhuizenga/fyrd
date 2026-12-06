@@ -95,8 +95,8 @@ function SetupScript({ setup, onChange, setError }: { setup: SessionSkillSetup; 
     <>
       <Text variant="headline" el="h4" size="small">Setup script</Text>
       <Text size="small" subdued>
-        {where}, keeping anything else in the script. If the script has an older Fyrd block (from <code># &gt;&gt;&gt; fyrd session skills</code> to <code># &lt;&lt;&lt; fyrd session skills &lt;&lt;&lt;</code>), replace it with this one.
-        {" "}It installs the fyrd plugin from github.com/{setup.repository} for sessions created afterwards. The block is the same whatever you change here, so you paste it once.
+        {where}, keeping anything else in the script. If the script has an older Fyrd block (from <code># &gt;&gt;&gt; fyrd plugin &gt;&gt;&gt;</code> to <code># &lt;&lt;&lt; fyrd plugin &lt;&lt;&lt;</code>, or from before the plugin <code># &gt;&gt;&gt; fyrd session skills</code> to <code># &lt;&lt;&lt; fyrd session skills &lt;&lt;&lt;</code>), replace it with this one.
+        {" "}It installs the fyrd plugin from github.com/{setup.repository} for sessions created afterwards. The block doesn&apos;t change when you edit skills here, but it changes with each release (its <code># fyrd &lt;version&gt;</code> line): after an update, copy it again and replace the old block, so the environment builds a new snapshot.
       </Text>
       <Textarea label="Setup script" rows={8} readOnly value={setup.script} style={{ fontFamily: "ui-monospace, SFMono-Regular, Consolas, monospace" }} />
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
