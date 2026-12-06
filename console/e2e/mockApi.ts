@@ -1,7 +1,11 @@
+import { readFileSync } from "node:fs";
 import type { Page } from "@playwright/test";
 import type { ControllerLaunch, HubPersona, HubQuestion, MemoryEntry, HubSessionView, HubState, PullRequestStatus, StackMergeView, TranscriptItem } from "../src/types";
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
+
+/** The version the plugin declares: what a server built from this repo reports on `/api/health`. */
+export const PLUGIN_VERSION: string = JSON.parse(readFileSync(new URL("../../.claude-plugin/plugin.json", import.meta.url), "utf8")).version;
 
 export const session = (o: Partial<HubSessionView>): HubSessionView => ({
   id: "session_x", title: "builder-x", role: "builder", status: "idle", repo: null, branch: null,
@@ -185,6 +189,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
       state.sessions = state.sessions.map((s) => (s.id === rename[1] ? { ...s, title } : s));
       return route.fulfill({ status: 204 });
     }
+    if (path === "/api/health") return route.fulfill({ json: { status: "ok", version: PLUGIN_VERSION } });
     if (path === "/api/hub/state") return route.fulfill({ json: state });
     if (/^\/api\/hub\/sessions\/[^/]+\/budget$/.test(path)) {
       return route.fulfill({ json: { costToday: 47.5, limitUsd: 75, ratio: 0.63, estimated: true, blocked: null, canExtend: false, exempt: false } });

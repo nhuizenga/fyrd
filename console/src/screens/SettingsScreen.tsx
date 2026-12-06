@@ -523,12 +523,25 @@ const SECTIONS = [
   { id: "memory", label: "Agent memory", Card: MemoryCard },
 ] as const;
 
+/** The running Fyrd version, from the server (it reads the plugin's `.claude-plugin/plugin.json` version at build). Hidden until known. */
+function VersionBanner() {
+  const [version, setVersion] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    Promise.resolve().then(api.getHealth).then((h) => { if (live && typeof h?.version === "string" && h.version) setVersion(h.version); }, () => {});
+    return () => { live = false; };
+  }, []);
+  if (!version) return null;
+  return <Alert status="info" title={`Fyrd version ${version}`} role="status" />;
+}
+
 export default function SettingsScreen({ state, onChanged, routeId }: ScreenProps) {
   const { id: section, Card } = SECTIONS.find((s) => s.id === routeId) ?? SECTIONS[0];
   return (
     <>
       <Text variant="headline" el="h2" size="large">Settings</Text>
       <Text subdued>Applies to all sessions in this fyrd</Text>
+      <VersionBanner />
       <div className="settings">
         <nav aria-label="Settings sections" className="settings-nav">
           {SECTIONS.map((s) => (

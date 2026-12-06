@@ -66,6 +66,27 @@ it("settings sections are a left nav showing one section at a time", async () =>
   expect(screen.queryByRole("heading", { name: "Environment" })).not.toBeInTheDocument();
 });
 
+describe("version banner", () => {
+  it("shows the version the server reports", async () => {
+    vi.mocked(api.getHealth).mockResolvedValue({ status: "ok", version: "0.2.76" });
+    render(<Routed state={hubState()} onChanged={vi.fn()} />);
+    expect(await screen.findByRole("status")).toHaveTextContent("Fyrd version 0.2.76");
+  });
+
+  it("shows no banner when the server does not answer or reports no version", async () => {
+    vi.mocked(api.getHealth).mockRejectedValue(new Error("down"));
+    const { unmount } = render(<Routed state={hubState()} onChanged={vi.fn()} />);
+    await screen.findByRole("heading", { name: "Environment" });
+    await vi.waitFor(() => expect(api.getHealth).toHaveBeenCalled());
+    expect(screen.queryByText(/Fyrd version/)).not.toBeInTheDocument();
+    unmount();
+    vi.mocked(api.getHealth).mockResolvedValue({ status: "ok" } as never);
+    render(<Routed state={hubState()} onChanged={vi.fn()} />);
+    await vi.waitFor(() => expect(api.getHealth).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(/Fyrd version/)).not.toBeInTheDocument();
+  });
+});
+
 it("session skills are a settings section next to the personas", async () => {
   vi.mocked(api.getSessionSkills).mockResolvedValue([]);
   vi.mocked(api.getSessionSkillSetup).mockResolvedValue({

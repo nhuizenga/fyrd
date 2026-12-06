@@ -1,5 +1,5 @@
 import { expect, test, type Locator } from "@playwright/test";
-import { LONG_TITLE, QUESTION, SESSIONS, docsTranscript, item, longTranscript, mockApi, prStatus, session } from "./mockApi";
+import { LONG_TITLE, PLUGIN_VERSION, QUESTION, SESSIONS, docsTranscript, item, longTranscript, mockApi, prStatus, session } from "./mockApi";
 
 const fontOf = (l: Locator) => l.evaluate((el) => getComputedStyle(el).fontFamily);
 const box = async (l: Locator) => (await l.boundingBox())!;
@@ -353,6 +353,14 @@ test.describe("Inbox", () => {
 test.describe("Settings and shell", () => {
   test.beforeEach(async ({ page }) => {
     await mockApi(page);
+  });
+
+  test("the settings page shows the running Fyrd version, on every section", async ({ page }) => {
+    await page.goto("/#/settings");
+    const banner = page.getByRole("status").filter({ hasText: "Fyrd version" });
+    await expect(banner).toHaveText(new RegExp(`Fyrd version ${PLUGIN_VERSION.replaceAll(".", "\\.")}`));
+    await page.getByRole("navigation", { name: "Settings sections" }).getByRole("button", { name: "Display" }).click();
+    await expect(banner).toBeVisible();
   });
 
   test("left nav, one section at a time, each with a deep link", async ({ page }) => {

@@ -111,7 +111,8 @@ app.UseSameOriginApiWrites();
 app.UseDefaultFiles();
 app.UseStaticFiles();
 
-app.MapGet("/api/health", () => Results.Ok(new { status = "ok" }));
+// `version` is the running server's (the plugin version it was built from); the console's Settings page shows it.
+app.MapGet("/api/health", () => Results.Ok(new { status = "ok", version = ServerVersion.Current }));
 app.MapConfig();
 app.MapSecrets();
 app.MapSessionOrder();

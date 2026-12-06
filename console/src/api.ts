@@ -27,6 +27,8 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
 
 const enc = encodeURIComponent;
 
+/** The running server's version (the plugin version it was built from). */
+export const getHealth = () => call<{ status: string; version: string }>("GET", "/api/health");
 export const getSecrets = () => call<SecretsView>("GET", "/api/secrets");
 export const saveSecret = (name: SecretName, value: string) => call<SecretsView>("PUT", `/api/secrets/${name}`, { value });
 export const removeSecret = (name: SecretName) => call<SecretsView>("DELETE", `/api/secrets/${name}`);

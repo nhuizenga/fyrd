@@ -21,7 +21,9 @@ public class ApiTests
         using var f = new FyrdFactory();
         var r = await f.CreateClient().GetAsync("/api/health");
         Assert.Equal(HttpStatusCode.OK, r.StatusCode);
-        Assert.Equal("ok", (await ReadJson(r)).GetProperty("status").GetString());
+        var body = await ReadJson(r);
+        Assert.Equal("ok", body.GetProperty("status").GetString());
+        Assert.Equal(ServerVersion.Current, body.GetProperty("version").GetString());
     }
 
     [Fact]
