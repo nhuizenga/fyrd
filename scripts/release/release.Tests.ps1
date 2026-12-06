@@ -7,6 +7,7 @@ BeforeAll {
     . (Join-Path $PSScriptRoot 'build-tool-package.ps1')
     . (Join-Path $PSScriptRoot 'build-plugin-zip.ps1')
     . (Join-Path $PSScriptRoot 'publish-release.ps1')
+    . (Join-Path $PSScriptRoot 'update-marketplace-branch.ps1')
     . (Join-Path $PSScriptRoot 'invoke-all-tests.ps1')
     Add-Type -AssemblyName System.IO.Compression.FileSystem
 
@@ -383,6 +384,92 @@ Describe 'Assert-ReleaseMarketplace' {
     }
 }
 
+Describe 'Update-MarketplaceBranch' {
+    BeforeAll {
+        $script:head = 'a' * 40
+        $script:commit = 'c' * 40
+        # A fake GitHub API: answers each "METHOD path" from $Answers (or 404) and records every call in $script:calls.
+        function New-FakeApi {
+            param([hashtable]$Answers)
+            $calls = [System.Collections.Generic.List[object]]::new()
+            $script:calls = $calls
+            {
+                param($Method, $Path, $Body)
+                $calls.Add([pscustomobject]@{ Call = "$Method $Path"; Body = $Body })
+                $a = $Answers["$Method $Path"]
+                if ($null -eq $a) { return [pscustomobject]@{ ExitCode = 1; Output = 'gh: Not Found (HTTP 404)' } }
+                if ($a -is [int]) { return [pscustomobject]@{ ExitCode = 1; Output = "gh: Error (HTTP $a)" } }
+                [pscustomobject]@{ ExitCode = 0; Output = (ConvertTo-Json -InputObject $a -Depth 5) }
+            }.GetNewClosure()
+        }
+    }
+    It 'creates the branch with a parentless commit holding only the marketplace file' {
+        $api = New-FakeApi @{
+            'POST repos/o/r/git/trees'   = @{ sha = 't' * 40 }
+            'POST repos/o/r/git/commits' = @{ sha = $script:commit }
+            'POST repos/o/r/git/refs'    = @{ ref = 'refs/heads/marketplace' }
+        }
+        Update-MarketplaceBranch -Repo 'o/r' -Branch 'marketplace' -Content '{}' -Message 'Marketplace for v1.2.3' -Invoke $api |
+            Should -Be 'created'
+        $script:calls.Call | Should -Be @('GET repos/o/r/git/ref/heads/marketplace', 'POST repos/o/r/git/trees',
+            'POST repos/o/r/git/commits', 'POST repos/o/r/git/refs')
+        $tree = $script:calls[1].Body.tree
+        @($tree).Count | Should -Be 1
+        $tree[0].path | Should -Be '.claude-plugin/marketplace.json'
+        $tree[0].content | Should -Be '{}'
+        # The JSON GitHub gets, as Invoke-GhApiJson serializes it: an empty array, never null.
+        ConvertTo-Json -InputObject $script:calls[2].Body -Depth 10 -Compress | Should -Match '"parents":\[\]'
+        $script:calls[2].Body.message | Should -Be 'Marketplace for v1.2.3'
+        $script:calls[3].Body.ref | Should -Be 'refs/heads/marketplace'
+        $script:calls[3].Body.sha | Should -Be $script:commit
+    }
+    It 'commits on top of the branch and moves it without force' {
+        $api = New-FakeApi @{
+            'GET repos/o/r/git/ref/heads/marketplace'       = @{ object = @{ sha = $script:head; type = 'commit' } }
+            "GET repos/o/r/git/commits/$($script:head)"     = @{ tree = @{ sha = 'o' * 40 } }
+            'POST repos/o/r/git/trees'                      = @{ sha = 't' * 40 }
+            'POST repos/o/r/git/commits'                    = @{ sha = $script:commit }
+            'PATCH repos/o/r/git/refs/heads/marketplace'    = @{ ref = 'refs/heads/marketplace' }
+        }
+        Update-MarketplaceBranch -Repo 'o/r' -Branch 'marketplace' -Content '{}' -Message 'm' -Invoke $api | Should -Be 'updated'
+        # A one-element array, never a bare string.
+        ConvertTo-Json -InputObject $script:calls[3].Body -Depth 10 -Compress | Should -Match ('"parents":\["' + $script:head + '"\]')
+        $script:calls[4].Call | Should -Be 'PATCH repos/o/r/git/refs/heads/marketplace'
+        $script:calls[4].Body.sha | Should -Be $script:commit
+        $script:calls[4].Body.force | Should -BeFalse
+    }
+    It 'commits nothing when the branch already holds the same file' {
+        $api = New-FakeApi @{
+            'GET repos/o/r/git/ref/heads/marketplace'   = @{ object = @{ sha = $script:head; type = 'commit' } }
+            "GET repos/o/r/git/commits/$($script:head)" = @{ tree = @{ sha = 't' * 40 } }
+            'POST repos/o/r/git/trees'                  = @{ sha = 't' * 40 }
+        }
+        Update-MarketplaceBranch -Repo 'o/r' -Branch 'marketplace' -Content '{}' -Message 'm' -Invoke $api | Should -Be 'unchanged'
+        $script:calls.Count | Should -Be 3
+    }
+    It 'fails when the branch moved since it was read' {
+        $api = New-FakeApi @{
+            'GET repos/o/r/git/ref/heads/marketplace'    = @{ object = @{ sha = $script:head; type = 'commit' } }
+            "GET repos/o/r/git/commits/$($script:head)"  = @{ tree = @{ sha = 'o' * 40 } }
+            'POST repos/o/r/git/trees'                   = @{ sha = 't' * 40 }
+            'POST repos/o/r/git/commits'                 = @{ sha = $script:commit }
+            'PATCH repos/o/r/git/refs/heads/marketplace' = 422
+        }
+        { Update-MarketplaceBranch -Repo 'o/r' -Branch 'marketplace' -Content '{}' -Message 'm' -Invoke $api } |
+            Should -Throw '*move branch marketplace*HTTP 422*'
+    }
+    It 'fails on any answer but found or 404 when reading the branch' {
+        $api = New-FakeApi @{ 'GET repos/o/r/git/ref/heads/marketplace' = 401 }
+        { Update-MarketplaceBranch -Repo 'o/r' -Branch 'marketplace' -Content '{}' -Message 'm' -Invoke $api } |
+            Should -Throw '*read branch marketplace*HTTP 401*'
+        $script:calls.Count | Should -Be 1
+    }
+    It 'refuses a bad repo or branch name' {
+        { Update-MarketplaceBranch -Repo 'o/r/x' -Branch 'marketplace' -Content '{}' -Message 'm' -Invoke {} } | Should -Throw '*owner/name*'
+        { Update-MarketplaceBranch -Repo 'o/r' -Branch 'a/../b' -Content '{}' -Message 'm' -Invoke {} } | Should -Throw '*plain branch name*'
+    }
+}
+
 Describe 'Get-TestSteps' {
     BeforeAll { $script:steps = @(Get-TestSteps -Root '/r') }
     It 'runs <_> before the release is built' -ForEach @(
@@ -437,7 +524,7 @@ exit 99
 '@ | Set-Content (Join-Path $dir 'gh-stub.ps1')
         $pwsh = $script:Pwsh
         if ($IsWindows) {
-            "@`"$pwsh`" -NoProfile -NonInteractive -File `"%~dp0gh-stub.ps1`" %*`r`nexit /b %ERRORLEVEL%" |
+            "@`"$pwsh`" -NoProfile -NonInteractive -File `"%~dp0gh-stub.ps1`" %*`r`n@exit /b %ERRORLEVEL%" |
                 Set-Content (Join-Path $dir 'gh.cmd')
         }
         else {
@@ -520,12 +607,14 @@ Describe 'The workflow steps, run as the Actions runner runs them' {
     BeforeAll {
         $script:existsRun = './scripts/release/release-exists.ps1 -Tag $env:TAG'
         $script:publishRun = './scripts/release/publish-release.ps1 -Tag $env:TAG -AssetDir assets'
+        $script:branchRun = './scripts/release/update-marketplace-branch.ps1 -Tag $env:TAG -AssetDir assets'
         $script:marketplaceRun = './scripts/release/build-marketplace.ps1 -ZipPath $env:ZIP -OutDir out'
     }
     It 'tests the workflow''s own run lines' {
         $script:WorkflowRuns | Should -Contain './scripts/release/plugin-version.ps1'
         $script:WorkflowRuns | Should -Contain $script:existsRun
         $script:WorkflowRuns | Should -Contain $script:publishRun
+        $script:WorkflowRuns | Should -Contain $script:branchRun
         $script:WorkflowRuns | Should -Contain $script:marketplaceRun
     }
     It 'build-marketplace exits 0 and writes a marketplace that points at the zip' {
@@ -610,5 +699,29 @@ Describe 'The workflow steps, run as the Actions runner runs them' {
         $r = Invoke-RunnerStep -Run $run -Environment @{ TAG = 'v1.2.3'; GITHUB_SHA = 'a' * 40 } -Path $stub
         $r.ExitCode | Should -Not -Be 0
         $r.Output | Should -Match 'gh release create failed'
+    }
+    It 'update-marketplace-branch exits 0 after creating the branch' {
+        $stub = New-StubGh @(
+            @{ Args = 'api -X GET repos/o/r/git/ref/heads/marketplace'; Stderr = $script:NotFound; Exit = 1 }
+            @{ Args = 'api -X POST repos/o/r/git/trees --input -'; Stdout = "{`"sha`":`"$('t' * 40)`"}"; Exit = 0 }
+            @{ Args = 'api -X POST repos/o/r/git/commits --input -'; Stdout = "{`"sha`":`"$('c' * 40)`"}"; Exit = 0 }
+            @{ Args = 'api -X POST repos/o/r/git/refs --input -'; Stdout = '{"ref":"refs/heads/marketplace"}'; Exit = 0 }
+        )
+        $assets = New-TestAssets
+        $run = $script:branchRun -replace '-AssetDir assets$', "-AssetDir '$assets'"
+        $r = Invoke-RunnerStep -Run $run -Environment @{ TAG = 'v1.2.3' } -Path $stub
+        $r.ExitCode | Should -Be 0 -Because $r.Output
+        $r.Output | Should -Match 'Branch marketplace: created \(v1.2.3\)'
+        @(Get-Content (Join-Path $stub 'calls.log')).Count | Should -Be 4
+    }
+    It 'update-marketplace-branch fails the step, before calling GitHub, when the marketplace does not match the zip' {
+        $stub = New-StubGh @(@{ Args = 'api -X GET repos/o/r/git/ref/heads/marketplace'; Stderr = $script:NotFound; Exit = 1 })
+        $assets = New-TestAssets
+        'changed' | Set-Content (Join-Path $assets 'fyrd-plugin-1.2.3.zip')
+        $run = $script:branchRun -replace '-AssetDir assets$', "-AssetDir '$assets'"
+        $r = Invoke-RunnerStep -Run $run -Environment @{ TAG = 'v1.2.3' } -Path $stub
+        $r.ExitCode | Should -Not -Be 0
+        $r.Output | Should -Match 'must point fyrd at the archive'
+        Test-Path (Join-Path $stub 'calls.log') | Should -BeFalse
     }
 }
