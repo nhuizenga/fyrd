@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import net from "node:net";
-import { readServerFile, writeServerFile, isServerAlive, findFreePort, needsConsoleBuild, tokenWarning, gitHubLine, statusLine, readHubState, readSessionSkills, sessionSkillsLine, serverLaunch, toolMissing, findOnPath, pluginVersion, toolInstallCommands, checkTool } from "./lib.mjs";
+import { readServerFile, writeServerFile, isServerAlive, findFreePort, needsConsoleBuild, tokenWarning, gitHubLine, statusLine, readHubState, readSessionSkills, sessionSkillsLine, serverLaunch, toolMissing, findOnPath, pluginVersion, toolInstallCommands, checkTool, isPluginShim, releaseRepo, toolPackageUrl, toolPackageDir, downloadToolPackage, installTool } from "./lib.mjs";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "fyrd-test-"));
 const ok = async () => ({ ok: true, json: async () => ({ status: "ok" }) });
@@ -215,6 +215,8 @@ test("checkTool refuses the Fyrd tool at another version, with the update comman
   const r = checkTool("/t/fyrd", "1.2.3", answers({ status: 0, stdout: "fyrd 1.2.2\n" }).run);
   assert.equal(r.ok, false);
   assert.match(r.message, /it is the fyrd tool 1\.2\.2, but this plugin is 1\.2\.3/);
+  assert.equal(r.kind, "version");
+  assert.equal(r.found, "1.2.2");
   assert.ok(r.message.includes(toolInstallCommands("1.2.3").update));
 });
 
@@ -229,6 +231,7 @@ test("checkTool refuses a fyrd that is not the Fyrd tool", () => {
     const r = checkTool("/t/fyrd", "1.2.3", answers(res).run);
     assert.equal(r.ok, false);
     assert.match(r.message, /Refusing to start \/t\/fyrd: it is not the Fyrd console tool/);
+    assert.equal(r.kind, "other");
     assert.match(r.message, why);
     assert.ok(r.message.includes(toolInstallCommands("1.2.3").install));
   }
@@ -252,4 +255,106 @@ test("findOnPath prefers PATH, then falls back to ~/.dotnet/tools", () => {
 test("findOnPath tries PATHEXT on Windows", () => {
   const env = { Path: "C:\\t;C:\\u", PATHEXT: ".COM;.EXE" };
   assert.equal(findOnPath("fyrd", env, "win32", (p) => p === "C:\\u\\fyrd.EXE"), "C:\\u\\fyrd.EXE");
+});
+
+test("findOnPath passes over a candidate skip rejects, on PATH and in ~/.dotnet/tools", () => {
+  const shim = "/plugin/bin/fyrd";
+  const tool = path.posix.join("/home/u", ".dotnet", "tools", "fyrd");
+  const exists = (f) => f === shim || f === tool;
+  const env = { PATH: "/plugin/bin" };
+  assert.equal(findOnPath("fyrd", env, "linux", exists, "/home/u", (f) => f === shim), tool);
+  assert.equal(findOnPath("fyrd", env, "linux", exists, "/home/u", () => true), null);
+});
+
+test("isPluginShim knows the plugin's bin/fyrd from the Fyrd tool", () => {
+  const d = tmp();
+  const other = path.join(d, "fyrd");
+  fs.writeFileSync(other, "MZ binary");
+  assert.equal(isPluginShim(new URL("../bin/fyrd", import.meta.url)), true);
+  assert.equal(isPluginShim(other), false);
+  assert.equal(isPluginShim(path.join(d, "missing")), false);
+});
+
+test("releaseRepo defaults to nhuizenga/fyrd, takes FYRD_RELEASE_REPO, and refuses anything but owner/name", () => {
+  assert.equal(releaseRepo({}), "nhuizenga/fyrd");
+  assert.equal(releaseRepo({ FYRD_RELEASE_REPO: "me/fork" }), "me/fork");
+  assert.throws(() => releaseRepo({ FYRD_RELEASE_REPO: "me/fork/../x" }), /owner\/name/);
+});
+
+test("toolPackageUrl and toolPackageDir name the release asset and a folder per version", () => {
+  assert.equal(toolPackageUrl("o/r", "1.2.3"), "https://github.com/o/r/releases/download/v1.2.3/fyrd.1.2.3.nupkg");
+  assert.equal(toolPackageDir("1.2.3", "/home/u"), path.join("/home/u", ".fyrd", "tool", "1.2.3"));
+});
+
+const zipBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]);
+const fakeFetch = (res) => { const calls = []; return { calls, fetchFn: async (url, opts) => { calls.push({ url, opts }); return typeof res === "function" ? res() : res; } }; };
+const response = (status, bytes = zipBytes) => ({ ok: status >= 200 && status < 300, status, arrayBuffer: async () => bytes });
+
+test("downloadToolPackage saves the release's package alone in its folder", async () => {
+  const dir = path.join(tmp(), "1.2.3");
+  fs.mkdirSync(dir);
+  fs.writeFileSync(path.join(dir, "stale.nupkg"), "old");
+  const { calls, fetchFn } = fakeFetch(response(200));
+  const file = await downloadToolPackage("1.2.3", { repo: "o/r", dir, fetchFn });
+  assert.equal(calls[0].url, "https://github.com/o/r/releases/download/v1.2.3/fyrd.1.2.3.nupkg");
+  assert.equal(file, path.join(dir, "fyrd.1.2.3.nupkg"));
+  assert.deepEqual(fs.readdirSync(dir), ["fyrd.1.2.3.nupkg"]);
+  assert.deepEqual(fs.readFileSync(file), zipBytes);
+});
+
+test("downloadToolPackage fails, leaving no package, on an HTTP error, a network error or a file that is not a zip", async () => {
+  for (const [res, why] of [
+    [response(404), /Could not download .*fyrd\.1\.2\.3\.nupkg: HTTP 404/],
+    [() => { throw new Error("getaddrinfo ENOTFOUND"); }, /Could not download .*ENOTFOUND/],
+    [response(200, Buffer.from("<html>")), /is not a NuGet package/],
+  ]) {
+    const dir = path.join(tmp(), "1.2.3");
+    await assert.rejects(downloadToolPackage("1.2.3", { repo: "o/r", dir, fetchFn: fakeFetch(res).fetchFn }), why);
+    assert.equal(fs.existsSync(path.join(dir, "fyrd.1.2.3.nupkg")), false);
+  }
+});
+
+const dotnet = (r) => { const calls = []; return { calls, run: (cmd, args, opts) => { calls.push({ cmd, args, opts }); return r; } }; };
+const downloaded = (dir) => async (version) => path.join(dir, `fyrd.${version}.nupkg`);
+const quiet = () => {};
+const dl = path.dirname(path.join("/dl", "fyrd.nupkg")); // "/dl", or "\dl" on Windows
+
+test("installTool installs a missing tool from the downloaded package's folder only", async () => {
+  const { calls, run } = dotnet({ status: 0 });
+  const r = await installTool("1.2.3", null, { run, download: downloaded("/dl"), log: quiet });
+  assert.deepEqual(r, { ok: true });
+  assert.equal(calls[0].cmd, "dotnet");
+  assert.deepEqual(calls[0].args, ["tool", "install", "--global", "fyrd", "--version", "1.2.3", "--source", dl]);
+});
+
+test("installTool updates the Fyrd tool at another version, allowing a downgrade", async () => {
+  const { calls, run } = dotnet({ status: 0 });
+  const r = await installTool("1.2.3", { ok: false, kind: "version", found: "1.2.4", message: "m" }, { run, download: downloaded("/dl"), log: quiet });
+  assert.deepEqual(r, { ok: true });
+  assert.deepEqual(calls[0].args, ["tool", "update", "--global", "fyrd", "--version", "1.2.3", "--source", dl, "--allow-downgrade"]);
+});
+
+test("installTool never touches a fyrd that is not the Fyrd tool", async () => {
+  const { calls, run } = dotnet({ status: 0 });
+  let fetched = false;
+  const r = await installTool("1.2.3", { ok: false, kind: "other", message: "Refusing to start /x/fyrd" },
+    { run, download: async () => { fetched = true; }, log: quiet });
+  assert.deepEqual(r, { ok: false, message: "Refusing to start /x/fyrd" });
+  assert.equal(calls.length, 0);
+  assert.equal(fetched, false);
+});
+
+test("installTool reports a failed download or dotnet run with the manual steps", async () => {
+  const failing = async () => { throw new Error("Could not download u: HTTP 404"); };
+  const r1 = await installTool("1.2.3", null, { run: dotnet({ status: 0 }).run, download: failing, log: quiet });
+  assert.equal(r1.ok, false);
+  assert.match(r1.message, /HTTP 404/);
+  assert.ok(r1.message.includes(toolInstallCommands("1.2.3").install));
+
+  const enoent = Object.assign(new Error("spawn dotnet ENOENT"), { code: "ENOENT" });
+  const r2 = await installTool("1.2.3", null, { run: dotnet({ error: enoent }).run, download: downloaded("/dl"), log: quiet });
+  assert.match(r2.message, /dotnet tool install failed \(dotnet is not on PATH: .*\.NET 10 SDK/);
+
+  const r3 = await installTool("1.2.3", null, { run: dotnet({ status: 1, stderr: "error NU1101: no package\n" }).run, download: downloaded("/dl"), log: quiet });
+  assert.match(r3.message, /dotnet tool install failed \(exited with 1: error NU1101: no package\)/);
 });

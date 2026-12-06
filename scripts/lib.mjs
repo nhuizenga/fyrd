@@ -192,7 +192,8 @@ export function toolMissing(version) {
 /**
  * Checks that `cmd` is the Fyrd console tool at the plugin's `expected` version, by running `cmd --version` (which the
  * server answers with `fyrd <version>` and exits, see runtime/src/Fyrd.Server/ServerVersion.cs) before `up` starts it.
- * Returns { ok: true } or { ok: false, message } with what is wrong and how to fix it.
+ * Returns { ok: true } or { ok: false, kind, message } with what is wrong and how to fix it: kind "version" (it is the
+ * Fyrd tool, at `found`, another version) or "other" (it is not the Fyrd tool).
  */
 export function checkTool(cmd, expected, run = spawnSync) {
   const r = run(cmd, ["--version"], { encoding: "utf8", timeout: 15000, windowsHide: true });
@@ -203,6 +204,7 @@ export function checkTool(cmd, expected, run = spawnSync) {
       : r.status !== 0 ? `exited with ${r.status ?? r.signal}` : `answered ${JSON.stringify(out.split(/\r?\n/)[0].slice(0, 80))}`;
     return {
       ok: false,
+      kind: "other",
       message: `Refusing to start ${cmd}: it is not the Fyrd console tool (\`${path.basename(cmd)} --version\` ${answer}, `
         + `not "fyrd ${expected}"). Remove it from PATH or rename it, and install the tool from the same release. ${downloadStep(expected)}, then run:\n  `
         + `${toolInstallCommands(expected).install}\nSee docs/releases.md.`,
@@ -211,6 +213,8 @@ export function checkTool(cmd, expected, run = spawnSync) {
   if (m[1] !== expected) {
     return {
       ok: false,
+      kind: "version",
+      found: m[1],
       message: `Refusing to start ${cmd}: it is the fyrd tool ${m[1]}, but this plugin is ${expected}, and the tool must come `
         + `from the same release. ${downloadStep(expected)}, then run:\n  ${toolInstallCommands(expected).update}\nSee docs/releases.md.`,
     };
@@ -221,18 +225,102 @@ export function checkTool(cmd, expected, run = spawnSync) {
 /**
  * The full path of `cmd` on PATH (with PATHEXT on Windows), else of the global dotnet tool in ~/.dotnet/tools (under
  * DOTNET_CLI_HOME when set), where `dotnet tool install --global` puts it even when that folder is not on PATH yet;
- * else null.
+ * else null. A candidate `skip` returns true for is passed over (`up` skips the plugin's own bin/fyrd, see isPluginShim).
  */
-export function findOnPath(cmd, env = process.env, platform = process.platform, exists = fs.existsSync, home = os.homedir()) {
+export function findOnPath(cmd, env = process.env, platform = process.platform, exists = fs.existsSync, home = os.homedir(),
+  skip = () => false) {
   const win = platform === "win32";
   const p = win ? path.win32 : path.posix;
   const exts = win ? (env.PATHEXT || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean) : [""];
   for (const d of (env.PATH || env.Path || "").split(win ? ";" : ":").filter(Boolean)) {
     for (const ext of exts) {
       const candidate = p.join(d, cmd + ext);
-      if (exists(candidate)) return candidate;
+      if (exists(candidate) && !skip(candidate)) return candidate;
     }
   }
   const tool = p.join(env.DOTNET_CLI_HOME || home, ".dotnet", "tools", cmd + (win ? ".exe" : ""));
-  return exists(tool) ? tool : null;
+  return exists(tool) && !skip(tool) ? tool : null;
+}
+
+/**
+ * True when `file` is the plugin's bin/fyrd (or a copy of it from another plugin version): Claude Code puts a plugin's
+ * bin/ on the Bash tool's PATH, so on macOS and Linux `fyrd` on PATH can be that wrapper rather than the Fyrd tool.
+ * bin/fyrd carries the marker in its first 4 KB.
+ */
+export function isPluginShim(file, open = fs.openSync, readSync = fs.readSync, close = fs.closeSync) {
+  try {
+    const fd = open(file, "r");
+    try {
+      const buf = Buffer.alloc(4096);
+      return buf.subarray(0, readSync(fd, buf, 0, buf.length, 0)).toString("latin1").includes("fyrd-plugin-bin-shim");
+    } finally { close(fd); }
+  } catch { return false; }
+}
+
+/** The GitHub repository whose releases carry the fyrd tool package: FYRD_RELEASE_REPO when set, else nhuizenga/fyrd. */
+export function releaseRepo(env = process.env) {
+  const repo = env.FYRD_RELEASE_REPO || "nhuizenga/fyrd";
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) throw new Error(`FYRD_RELEASE_REPO must be owner/name, not ${JSON.stringify(repo)}.`);
+  return repo;
+}
+
+/** Where GitHub serves the tool package of release v`version`. */
+export function toolPackageUrl(repo, version) {
+  return `https://github.com/${repo}/releases/download/v${version}/fyrd.${version}.nupkg`;
+}
+
+/** The folder `up` downloads release v`version`'s tool package into, one folder per version: ~/.fyrd/tool/<version>. */
+export function toolPackageDir(version, home = os.homedir()) {
+  return path.join(home, ".fyrd", "tool", version);
+}
+
+/**
+ * Downloads fyrd.<version>.nupkg from `repo`'s release v`version` into `dir`, which then holds only that file (the
+ * folder `dotnet tool` reads with --source). Writes to a temporary name and renames once the whole file is there and
+ * starts like a zip (a .nupkg is one), so a failed download never leaves a package behind. Returns the file's path;
+ * throws with the URL and the reason on any failure.
+ */
+export async function downloadToolPackage(version, { repo = releaseRepo(), dir = toolPackageDir(version), fetchFn = fetch } = {}) {
+  const url = toolPackageUrl(repo, version);
+  let bytes;
+  try {
+    const res = await fetchFn(url, { redirect: "follow", signal: AbortSignal.timeout(120000) });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    bytes = Buffer.from(await res.arrayBuffer());
+  } catch (e) {
+    throw new Error(`Could not download ${url}: ${e.message}`);
+  }
+  if (bytes.length < 4 || bytes.readUInt32LE(0) !== 0x04034b50) throw new Error(`${url} is not a NuGet package (not a zip).`);
+  fs.rmSync(dir, { recursive: true, force: true });
+  fs.mkdirSync(dir, { recursive: true });
+  const file = path.join(dir, `fyrd.${version}.nupkg`);
+  fs.writeFileSync(`${file}.partial`, bytes);
+  fs.renameSync(`${file}.partial`, file);
+  return file;
+}
+
+/**
+ * Makes the fyrd tool at `version` the one `up` will run, when it is missing (`check` is null) or is the Fyrd tool at
+ * another version (`check.kind` "version"): downloads the release's package and runs `dotnet tool install` or
+ * `dotnet tool update` with --source set to that folder only (toolInstallCommands). Never acts on a `fyrd` that is not
+ * the Fyrd tool. Returns { ok: true } or { ok: false, message } with the manual steps; `log` gets progress lines.
+ */
+export async function installTool(version, check, { run = spawnSync, download = downloadToolPackage, log = console.log } = {}) {
+  const action = check === null ? "install" : check.kind === "version" ? "update" : null;
+  if (!action) return { ok: false, message: check.message };
+  const manual = check === null ? toolMissing(version) : check.message;
+  log(check === null ? `Installing the fyrd console tool ${version} from release v${version}…`
+    : `Updating the fyrd console tool from ${check.found} to ${version}, from release v${version}…`);
+  let file;
+  try { file = await download(version); } catch (e) { return { ok: false, message: `${e.message}\n${manual}` }; }
+  const folder = path.dirname(file);
+  const args = ["tool", action, "--global", "fyrd", "--version", version, "--source", folder];
+  if (action === "update") args.push("--allow-downgrade");
+  const r = run("dotnet", args, { encoding: "utf8", windowsHide: true, timeout: 300000 });
+  if (r.error || r.status !== 0) {
+    const why = r.error?.code === "ENOENT" ? "dotnet is not on PATH: the fyrd tool needs the .NET 10 SDK to install and the .NET 10 runtime to run"
+      : r.error ? r.error.message : `exited with ${r.status ?? r.signal}: ${String(r.stderr || r.stdout || "").trim().split(/\r?\n/).slice(-3).join(" ")}`;
+    return { ok: false, message: `dotnet tool ${action} failed (${why}).\n${manual}` };
+  }
+  return { ok: true };
 }
