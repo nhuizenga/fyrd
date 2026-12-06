@@ -110,10 +110,17 @@ Or unzip `fyrd-plugin-<version>.zip` into a folder, then in Claude Code:
 The zip has no runtime source, so `/fyrd:up` runs the `fyrd` tool instead of building the server, and points it at the
 plugin's own skills and docs. It looks for `fyrd` on your `PATH`, then in `~/.dotnet/tools` (where
 `dotnet tool install --global` puts it on Windows, macOS and Linux, under `DOTNET_CLI_HOME` when that is set). Before
-starting it, `/fyrd:up` runs `fyrd --version` and refuses to start anything that does not answer `fyrd <version>` with
-the plugin's own version: a different program called `fyrd`, or the tool from another release. Install the tool from
-the same release as the zip. When the tool is missing or refused, `/fyrd:up` prints the install or update command
-above with the plugin's version filled in. `/fyrd:up` still needs Node. A clone of the repository keeps building and running the server
+starting it, `/fyrd:up` runs `fyrd --version` and starts it only when it answers `fyrd <version>` with the plugin's own
+version. It skips the plugin's own `bin/fyrd` (the `fyrd gh` wrapper Claude Code puts on a session's `PATH`).
+
+When the tool is missing, or is the Fyrd tool from another release, `/fyrd:up` installs or updates it itself: it
+downloads `fyrd.<version>.nupkg` from the plugin version's release (`https://github.com/nhuizenga/fyrd/releases/download/v<version>/`,
+or the repository in `FYRD_RELEASE_REPO`) into `~/.fyrd/tool/<version>/`, which then holds only that file, and runs the
+install or update command above with `--source` set to that folder, then checks `fyrd --version` again. So after
+`claude plugin update fyrd@fyrd`, `/fyrd:down` and `/fyrd:up` move the tool to the new release too. It needs the
+.NET 10 SDK (`dotnet` on `PATH`). A program called `fyrd` that is not the Fyrd tool is refused, never replaced. Set
+`FYRD_NO_TOOL_INSTALL=1` to have `/fyrd:up` refuse instead of installing; when installing fails (no network, no
+`dotnet`), it prints the reason and the manual commands with the plugin's version filled in. `/fyrd:up` still needs Node. A clone of the repository keeps building and running the server
 from source, as before.
 
 ## What the plugin zip holds
