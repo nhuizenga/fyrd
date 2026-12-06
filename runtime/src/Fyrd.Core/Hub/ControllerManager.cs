@@ -60,16 +60,19 @@ public sealed partial class ControllerManager
     private readonly HubSkills? _skills;
     private readonly SessionSkills? _sessionSkills;
     private readonly HubState? _state;
+    private readonly string? _pluginVersion;
     private readonly object _lock = new();
     /// <summary>Launches by pending id, with whether each has finished (succeeded or failed).</summary>
     private readonly Dictionary<string, (ControllerLaunch Launch, bool Done)> _launches = new(StringComparer.Ordinal);
     private readonly List<Task> _running = [];
 
+    /// <param name="pluginVersion">The fyrd plugin version; each persona text the prompt carries ends with it (<see cref="HubPrompt.VersionLine"/>).</param>
     /// <param name="state">When given, a finished launch requests a poll, so the new controller shows without waiting.</param>
     public ControllerManager(IOwnerMessages owner, ICloudSessions cloud, HubPersonas personas, HubMemory memory,
         ConfigStore config, FyrdPaths paths, ControllerRegistry registry, TimeProvider? time = null,
-        HubSkills? skills = null, SessionSkills? sessionSkills = null, HubState? state = null)
+        HubSkills? skills = null, SessionSkills? sessionSkills = null, HubState? state = null, string? pluginVersion = null)
     {
+        _pluginVersion = pluginVersion;
         _owner = owner;
         _cloud = cloud;
         _personas = personas;
@@ -97,7 +100,7 @@ public sealed partial class ControllerManager
     /// </summary>
     public string BuildOpeningPrompt(string instructions) =>
         PromptPreamble + "\n\n"
-        + HubPrompt.Controller(_personas.List(), _memory, _config.Load(), _skills?.List(), _sessionSkills?.List()) + "\n\n"
+        + HubPrompt.Controller(_personas.List(), _memory, _config.Load(), _skills?.List(), _sessionSkills?.List(), _pluginVersion) + "\n\n"
         + HubPrompt.OwnerInstructions(instructions);
 
     /// <summary>In-flight launches, plus finished ones until a poll lists their session (or, failed, until dismissed); oldest first.</summary>

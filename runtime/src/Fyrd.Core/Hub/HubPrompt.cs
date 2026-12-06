@@ -14,8 +14,8 @@ public static partial class HubPrompt
 
     /// <summary>The full Controller message: <see cref="Instructions"/> followed by the memory blocks.</summary>
     public static string Controller(IReadOnlyList<HubPersona> personas, HubMemory memory, FyrdConfig config, IReadOnlyList<HubSkill>? skills = null,
-        IReadOnlyList<SessionSkill>? sessionSkills = null) =>
-        string.Join("\n\n", new[] { Instructions(personas, config, skills, sessionSkills) }.Concat(MemoryBlocks(memory, personas)));
+        IReadOnlyList<SessionSkill>? sessionSkills = null, string? pluginVersion = null) =>
+        string.Join("\n\n", new[] { Instructions(personas, config, skills, sessionSkills, pluginVersion) }.Concat(MemoryBlocks(memory, personas)));
 
     /// <summary>
     /// Everything but memory: the Controller definition, settings, peasant personas and skills. A session that runs a
@@ -32,9 +32,14 @@ public static partial class HubPrompt
     /// lines naming the plugin skill <c>fyrd:&lt;name&gt;</c> when the owner confirmed the plugin, else one
     /// <c>controller-skill</c> block per skill, named <c>fyrd:&lt;name&gt;</c> too, with its whole body, so a Controller works without the plugin.
     /// </para>
+    /// <para>
+    /// When <paramref name="pluginVersion"/> is given, each persona's text ends with <see cref="VersionLine"/>: the persona
+    /// text is built fresh at every launch, the plugin in an environment is not, so a session compares the two (the
+    /// Plugin version bullet of the personas' Working in Fyrd).
+    /// </para>
     /// </summary>
     public static string Instructions(IReadOnlyList<HubPersona> personas, FyrdConfig config, IReadOnlyList<HubSkill>? skills = null,
-        IReadOnlyList<SessionSkill>? sessionSkills = null)
+        IReadOnlyList<SessionSkill>? sessionSkills = null, string? pluginVersion = null)
     {
         var installed = SessionSkills.Mode(config) == SessionSkillMode.Installed;
         var controller = personas.FirstOrDefault(p => p.Id == ControllerId)
@@ -45,7 +50,7 @@ public static partial class HubPrompt
             $"<hub-settings>\nenvironment_id: {config.EnvironmentId ?? ""}\npermission_mode: auto\nsession_cap: {config.SessionCap}\n</hub-settings>",
         };
         foreach (var p in personas.Where(p => p.Id != ControllerId))
-            sections.Add($"<peasant-persona id=\"{AttrEscape(p.Id)}\" name=\"{AttrEscape(p.Name)}\" model=\"{AttrEscape(p.Model)}\">{Safe(SessionSkills.Compose(p, sessionSkills, installed))}</peasant-persona>");
+            sections.Add($"<peasant-persona id=\"{AttrEscape(p.Id)}\" name=\"{AttrEscape(p.Name)}\" model=\"{AttrEscape(p.Model)}\">{Safe(SessionSkills.Compose(p, sessionSkills, installed) + VersionLine(pluginVersion))}</peasant-persona>");
         if (installed && skills is { Count: > 0 })
             sections.Add(ControllerSkillPointers(skills));
         else
@@ -86,6 +91,10 @@ public static partial class HubPrompt
             yield return $"<role-memory role=\"{AttrEscape(p.Id)}\">\n{Safe(text)}\n</role-memory>";
         }
     }
+
+    /// <summary>The last line of a persona's text: the fyrd plugin version it ships with. Empty when the version is unknown.</summary>
+    public static string VersionLine(string? pluginVersion) =>
+        string.IsNullOrWhiteSpace(pluginVersion) ? "" : $"\n\n<fyrd-version>{pluginVersion.Trim()}</fyrd-version>";
 
     private static string Safe(string s) => ClosingTagRegex().Replace(s ?? "", "<\u005c/");
 

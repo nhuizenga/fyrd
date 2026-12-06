@@ -78,7 +78,7 @@ internal static class SessionSkillEndpoints
             inlineSkills = list.Where(s => !s.InPlugin).Select(s => s.Name),
             // Defaults the owner deleted: POST /{name}/reset brings one back.
             missingDefaults = skills.MissingSeeds(),
-            script = SessionSkillScript.Render(),
+            script = SessionSkillScript.Render(ServerVersion.Current),
             repository = SessionSkillScript.Repository,
         };
     }

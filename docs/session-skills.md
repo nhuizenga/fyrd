@@ -40,7 +40,7 @@ The repository is public, so the script needs nothing from Fyrd or your computer
 ## Set it up
 
 1. **Find the environment.** In the Fyrd console open **Settings › Environment** and read **Cloud environment id**. That is the environment Fyrd's sessions start in. If the field is empty, sessions start in the environment their controller runs in. **Settings › Session skills** names the environment above the script.
-2. **Copy the script.** In **Settings › Session skills**, under **Setup script**, click **Copy script**. The block starts with `# >>> fyrd plugin >>>` and ends with `# <<< fyrd plugin <<<`.
+2. **Copy the script.** In **Settings › Session skills**, under **Setup script**, click **Copy script**. The block starts with `# >>> fyrd plugin >>>`, has a marker line `# fyrd <version>` under it, and ends with `# <<< fyrd plugin <<<`.
 3. **Open the environment's dialog.** Go to [claude.ai/code](https://claude.ai/code) and open the dialog (the settings) of that environment. Its setup script is edited there, and nowhere else.
 4. **Paste the block.**
    - If the script is empty, paste the block.
@@ -64,6 +64,7 @@ claude plugin update fyrd@fyrd
 ```
 
 - It adds this repository as the Claude Code plugin marketplace `fyrd` and installs the plugin `fyrd@fyrd` for root's user scope: the CLI clones the repository under `/root/.claude/plugins/` and records the marketplace and the plugin in `/root/.claude/settings.json` (`extraKnownMarketplaces` and `enabledPlugins`), which a session's Claude Code reads when it starts.
+- The marker line `# fyrd <version>` is a comment: it does nothing when the script runs. It names the plugin version of the console that made the block, so the block changes with every release, and saving the changed script is what makes the environment build a new snapshot (see Limits). On each release, copy the block again and replace the old one; the console's Copy script already carries the new marker, and a session with the environment tools can set it with `update_environment`.
 - It is safe to run again: a marketplace or plugin that is already there is kept, and the `update` lines bring both to the repository's latest version.
 - It runs in a subshell that ends in `|| true` and has no `exit`: a failed command (no network, say) can't fail or end the rest of your script. When the `claude` command is not on the PATH it says so on stderr and installs nothing.
 - `CLAUDE_CONFIG_DIR`, Claude Code's own variable, moves where the CLI writes; that is only for trying the block out on your own computer. A cloud environment doesn't set it.
@@ -89,7 +90,7 @@ In a session created after you saved the environment:
 ## Limits
 
 - **The paste is manual.** There is no API for an environment's setup script, so Fyrd can't install, update or check it. Fyrd knows only what you confirmed. What guards against a missing plugin is the session's own check of its skill list, which is an instruction it follows, not a guarantee.
-- **Snapshot cache.** The environment's file system is saved after the setup script runs and reused, so sessions get the plugin as the repository was when the snapshot was built. A newer Fyrd reaches sessions when the environment builds a new snapshot (it does when you change the setup script). Until then a session can load an older version of a default than the one your console shows.
+- **Snapshot cache.** The environment's file system is saved after the setup script runs and reused, so sessions get the plugin as the repository was when the snapshot was built. A newer Fyrd reaches sessions when the environment builds a new snapshot (it does when you change the setup script): keep the `# fyrd <version>` marker line of the block at the plugin's current version, and every version bump changes the script. A session's persona text ends with a `<fyrd-version>` line, the plugin version the console that built the text shipped with; the session compares it with its installed plugin (`claude plugin list`) and stops with `Blocked: fyrd plugin <installed> is older than <expected>` when its own is older. Until then a session can load an older version of a default than the one your console shows.
 - **Every session of the environment.** The plugin is installed for the whole environment, so every session there lists its skills and its `/fyrd:` commands, whatever its role; only the roles a skill names are pointed at it.
 - **Changes reach sessions through new controllers.** A change (an edit, a confirmation, turning it off) is in the opening message of each controller launched after it. A controller already running, and every session it creates, keeps the earlier text.
 - **New sessions only.** A setup script runs when a session's environment is built. A session that is already running keeps the plugin it started with, and the persona text it started with.

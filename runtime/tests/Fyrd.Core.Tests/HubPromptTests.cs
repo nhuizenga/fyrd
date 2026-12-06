@@ -103,6 +103,17 @@ public sealed class HubPromptTests : IDisposable
         Assert.DoesNotContain("subagent-persona", p, StringComparison.Ordinal);
     }
 
+    /// <summary>With a plugin version, each peasant persona's text ends with its <c>fyrd-version</c> line; the Controller's does not, and without a version nothing is added.</summary>
+    [Fact]
+    public void Instructions_WithAPluginVersion_EndEachPersonaWithItsVersionLine()
+    {
+        var p = HubPrompt.Instructions([Controller, Builder, Validator], Config, [], null, "0.2.73");
+        Assert.Contains($"{Validator.Definition}\n\n<fyrd-version>0.2.73</fyrd-version></peasant-persona>", p);
+        Assert.Contains($"{Builder.Definition}\n\n<fyrd-version>0.2.73</fyrd-version></peasant-persona>", p);
+        Assert.Equal(2, p.Split("<fyrd-version>").Length - 1);
+        Assert.DoesNotContain("<fyrd-version>", HubPrompt.Instructions([Controller, Builder], Config, []), StringComparison.Ordinal);
+    }
+
     /// <summary>The Controller persona's sentence about close tags names the escaping without being escaped itself.</summary>
     [Fact]
     public void Instructions_LeaveTheControllersCloseTagSentenceAsWritten()

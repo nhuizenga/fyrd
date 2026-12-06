@@ -153,7 +153,7 @@ public class SessionSkillApiTests
         Assert.Equal(["fyrd:" + Data, "fyrd:" + Stacks, "fyrd:" + Dbt], state.GetProperty("pluginSkills").EnumerateArray().Select(s => s.GetString()));
         Assert.Empty(state.GetProperty("inlineSkills").EnumerateArray());
         var script = state.GetProperty("script").GetString()!;
-        Assert.Equal(SessionSkillScript.Render(), script);
+        Assert.Equal(SessionSkillScript.Render(ServerVersion.Current), script);
         Assert.StartsWith("# >>> fyrd plugin >>>\n", script, StringComparison.Ordinal);
         Assert.Contains("claude plugin install fyrd@fyrd", script, StringComparison.Ordinal);
         Assert.DoesNotContain("POST /repos/{owner}/{repo}/stacks", script, StringComparison.Ordinal);
@@ -263,18 +263,18 @@ public class SessionSkillApiTests
         }
 
         var inline = BuilderBlock();
-        Assert.EndsWith(">" + await BuilderPrompt(c), inline, StringComparison.Ordinal);
+        Assert.EndsWith(">" + await BuilderPrompt(c) + HubPrompt.VersionLine(ServerVersion.Current), inline, StringComparison.Ordinal);
         Assert.Contains("# Stacked pull requests\n", inline, StringComparison.Ordinal);
         Assert.Contains("POST /repos/{owner}/{repo}/stacks", inline, StringComparison.Ordinal);
 
         Assert.Equal(HttpStatusCode.OK, (await Confirm(c)).StatusCode);
         var installed = BuilderBlock();
-        Assert.EndsWith(">" + await BuilderPrompt(c), installed, StringComparison.Ordinal);
+        Assert.EndsWith(">" + await BuilderPrompt(c) + HubPrompt.VersionLine(ServerVersion.Current), installed, StringComparison.Ordinal);
         Assert.Contains($"\n- `fyrd:{Stacks}`: Stacked pull requests: ", installed, StringComparison.Ordinal);
         Assert.DoesNotContain("POST /repos/{owner}/{repo}/stacks", installed, StringComparison.Ordinal);
 
         await c.PutAsJsonAsync("/api/hub/session-skills/fyrd-mine", Skill());
-        Assert.EndsWith("\n\n# Mine\n\nMy rule.", BuilderBlock(), StringComparison.Ordinal);
+        Assert.EndsWith("\n\n# Mine\n\nMy rule." + HubPrompt.VersionLine(ServerVersion.Current), BuilderBlock(), StringComparison.Ordinal);
     }
 
     [Fact]
