@@ -24,16 +24,16 @@ Decide first, ask second, change last: nothing is archived and no trigger is del
 2. **Find existing sessions.** Call `mcp__claude-code-remote__list_sessions` with `mine: true`, `limit: 100`; repeat with `after_id` set to the last id until no more come back. Ignore archived sessions. Match titles by role prefix.
 3. **Plan a recycle or pick another suffix.** If a live session already has the title, call `mcp__claude-code-remote__get_session` with its `session_id`.
    - Not one of your children (not in your swarm list, and its tags don't include `fyrd-parent-<your session id>`): it is another swarm's or a standing session. Try the next suffix.
-   - Yours, `status_bucket` other than `working` or `blocked` and its tags don't include `fyrd-workers-running` (idle): mark it to recycle under the same title. Don't archive it yet.
+   - Yours, `status_bucket` other than `working` or `blocked` and its tags don't include `fyrd-workers-running` (idle: no workers running, no question waiting on the owner, nothing unpushed, and its PR not mid-way through a validation or review round): mark it to recycle under the same title. Don't archive it yet.
    - Busy: try the next suffix (`-2`, `-3`, …) with the same check.
-   Archive-and-recreate is the only reset; slash commands like `/clear` can't be sent.
+   Archive-and-recreate is the only reset; slash commands like `/clear` can't be sent. After a new Fyrd version (the owner says so, or a child reports `Blocked: fyrd plugin … is older than …`), recycle each long-lived child that predates it at its next safe point, with its hand-off (step 6); ask the owner first for any child with open work, and leave a short-lived one (a Reviewer or Validator for one PR) to finish.
 4. **Repo.** Apply the Repo rule in the Controller prompt: infer the repo, else ask with `AskUserQuestion` (likely repos plus `No repo`). This includes `Wait for your task.` starts: "Start a new builder" asks which repo. Decide it before the session-cap check.
 5. **Session cap.** Count live Fyrd sessions in every swarm, controllers and standing sessions included (recycling doesn't change the count). If the new session would exceed `session_cap` from `<hub-settings>`, call `AskUserQuestion` with the options `Start fewer now`, `Tear down idle sessions` (only when you have an idle child), `Cancel`:
    - `Start fewer now`: start only as many as fit, and say which were left out.
    - `Tear down idle sessions`: ask again with a `multiSelect: true` `AskUserQuestion` whose options are your own idle children by title. Tear down only the ones the owner picks (Tear down below), then start what now fits. Never tear down a session the owner didn't pick, another swarm's, or a standing session.
    - `Cancel`: start none, and archive nothing.
    When nothing of your own is idle, say so in the question and name the busiest other swarms, as the Controller prompt's Session cap says. When you name a Monitor, label it as watching (for example `monitor-support (watching #support)`).
-6. **Recycle.** Only now, and only for sessions actually being started, tear down each session marked in step 3 (Tear down below; for a Monitor or the Tuner, delete its trigger first).
+6. **Recycle.** Only now, and only for sessions actually being started, first ask each session marked in step 3 with `send_message` for a hand-off and wait for its reply: its PRs and heads, what is left, open threads and promises, the owner decisions it relies on with where each was made, questions still waiting on the owner, and gotchas, in at most 20 lines. Then tear it down (Tear down below; for a Monitor or the Tuner, delete its trigger first).
 7. **Create.** Call `mcp__claude-code-remote__create_session` with:
    - `title`: from step 1.
    - `tags`: exactly `["fyrd-hub", "fyrd-role-<role>", "fyrd-parent-<your session id>"]`.
@@ -41,7 +41,7 @@ Decide first, ask second, change last: nothing is archived and no trigger is del
    - `permission_mode`: `"auto"`.
    - `model`: the `model` attribute of that role's `<peasant-persona>`.
    - `append_system_prompt`: the persona text exactly as inside its `<peasant-persona>` block; a blank line; your current shared memory wrapped in `<shared-memory>…</shared-memory>`; then, if the role has memory, a blank line and it wrapped in `<role-memory role="<role>">…</role-memory>`. Nothing else: no other role's persona text.
-   - `prompt`: the lines `Controller: <your session id>` and `Peers: …` (each peer as role, title and session id, or `none yet`), then `Wait for your task.` or the task.
+   - `prompt`: the lines `Controller: <your session id>` and `Peers: …` (each peer as role, title and session id, or `none yet`), then, for a recycled session, `Predecessor: <its title and session id>` and its hand-off, then `Wait for your task.` or the task.
    - `source_url`: from step 4 (omit only for `No repo`).
 8. Add the session id to your swarm list. Reply with the title and session id, and stop.
 

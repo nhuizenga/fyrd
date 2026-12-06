@@ -1,11 +1,11 @@
 ---
 name: review-data-modeling
-description: "Review data modeling: the checks the Reviewer's data-modeling finder runs on a dbt or warehouse diff, and the questions only someone with warehouse access can settle. Use when your brief asks for them, as a Builder's step 6 does for a diff that touches a dbt project (models/, macros/, tests/, seeds/, snapshots/, dbt_project.yml, packages.yml, selectors.yml, wherever it sits) or other warehouse SQL or schedules."
+description: "Review data modeling: the checks the Reviewer's data-modeling finder runs on a dbt or warehouse diff, and the questions only someone with warehouse access can settle. Use when your brief asks for them, as a Builder's step 6 does for a diff that touches a dbt project (models/, macros/, tests/, seeds/, snapshots/, dbt_project.yml, packages.yml, selectors.yml, wherever it sits) or other warehouse SQL, schedules or semantic-layer model definitions."
 roles: builder
 ---
 # Review data modeling
 
-Checks for the Reviewer's data-modeling finder, which runs them when the Builder asks for them in step 6 or triage finds a dbt project or warehouse SQL in the diff (and in that PR's re-reviews) on a PR whose diff touches a dbt project (`models/`, `macros/`, `tests/`, `seeds/`, `snapshots/`, `dbt_project.yml`, `packages.yml`, `selectors.yml`, wherever it sits) or other warehouse SQL or schedules, beside the general review. The general review reads the code; this one asks what the change does to the data: which rows it keeps, how many there are, and what it costs to build them. Most of that the diff doesn't show, so a check you can't settle from the code becomes a question, not a guess. First find the repo's own model-review checklist and data docs (its contributor and agent docs, `.claude/commands`, `.claude/skills`) and apply them too.
+Checks for the Reviewer's data-modeling finder, which runs them when the Builder asks for them in step 6 or triage finds a dbt project or warehouse SQL in the diff (and in that PR's re-reviews) on a PR whose diff touches a dbt project (`models/`, `macros/`, `tests/`, `seeds/`, `snapshots/`, `dbt_project.yml`, `packages.yml`, `selectors.yml`, wherever it sits) or other warehouse SQL, schedules or semantic-layer model definitions, beside the general review. The general review reads the code; this one asks what the change does to the data: which rows it keeps, how many there are, and what it costs to build them. Most of that the diff doesn't show, so a check you can't settle from the code becomes a question, not a guess. First find the repo's own model-review checklist and data docs (its contributor and agent docs, `.claude/commands`, `.claude/skills`) and apply them too.
 
 ## Limits
 
