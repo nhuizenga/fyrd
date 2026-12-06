@@ -35,7 +35,7 @@ The workflow has no secrets: it uses the run's own `GITHUB_TOKEN`. It has three 
 | --- | --- | --- |
 | `check` | `contents: read` | `plugin-version.ps1` and `release-exists.ps1` |
 | `build` | `contents: read` | the tests, `build-tool-package.ps1`, `build-plugin-zip.ps1` and `build-marketplace.ps1`, then uploads the three assets as the `release-assets` artifact |
-| `publish` | `contents: write` | downloads `release-assets` and runs `publish-release.ps1` |
+| `publish` | `contents: write` | downloads `release-assets`, runs `publish-release.ps1`, then `update-marketplace-branch.ps1` |
 
 Everything that runs code from npm, NuGet or PSGallery (`npm ci`, the restore in `dotnet pack` and `dotnet test`,
 installing Pester) is in `build`, which cannot write to the repository. `publish` runs only `gh` and the release
@@ -75,23 +75,30 @@ Configuration section apply as they do to `/fyrd:up`.
 
 ## Install the plugin from releases
 
-Add the marketplace that every release carries, from the newest release:
+Add the marketplace on the repository's `marketplace` branch, which the release workflow points at the newest release:
 
 ```
-/plugin marketplace add https://github.com/nhuizenga/fyrd/releases/latest/download/marketplace.json
+/plugin marketplace add nhuizenga/fyrd@marketplace
 /plugin install fyrd@fyrd
 ```
 
 (If the git marketplace is already added as `fyrd`, run `/plugin marketplace remove fyrd` first: both are named
-`fyrd`.) Its one plugin has an `archive` source: the URL of that release's `fyrd-plugin-<version>.zip` and the zip's
-sha256, which Claude Code checks before installing. `releases/latest/download/marketplace.json` always answers with the
-newest release's copy, so updating works as it does from the repository: `/plugin marketplace update fyrd`, then
+`fyrd`.) The branch holds only `.claude-plugin/marketplace.json`, the release's `marketplace.json` asset. Its one plugin
+has an `archive` source: the URL of that release's `fyrd-plugin-<version>.zip` and the zip's sha256, which Claude Code
+checks before installing. Updating works as it does from `main`: `/plugin marketplace update fyrd`, then
 `claude plugin update fyrd@fyrd`. You get only released versions, each one after every test suite passed. To pin a
-version, add `https://github.com/nhuizenga/fyrd/releases/download/v<version>/marketplace.json` instead.
+version, download that release's `marketplace.json` and add the file: `/plugin marketplace add <path>/marketplace.json`.
 
-`build-marketplace.ps1` writes it from the repository's own `.claude-plugin/marketplace.json`, replacing the plugin's
-`"./"` source with the archive source. The repository's file keeps `"./"`, so a clone, and the unzipped plugin, still
-work as marketplaces.
+The marketplace cannot be added from the release asset's own URL: Claude Code clones any https URL on github.com as a git
+repository, and the clone fails. So the workflow's `publish` job, once the release exists, runs
+`update-marketplace-branch.ps1`, which commits the asset to the branch through the GitHub API (the first release
+creates the branch). The push does not start the workflow, which runs only for `main`. If that step fails after the
+release was created, re-running the workflow does nothing (the release exists): download the release's assets into an
+empty folder and run the script by hand, as its help shows.
+
+`build-marketplace.ps1` writes the file from the repository's own `.claude-plugin/marketplace.json`, replacing the
+plugin's `"./"` source with the archive source. The repository's file on `main` keeps `"./"`, so a clone, and the
+unzipped plugin, still work as marketplaces.
 
 Or unzip `fyrd-plugin-<version>.zip` into a folder, then in Claude Code:
 
@@ -140,6 +147,7 @@ The workflow runs PowerShell scripts in `scripts/release/`, so each step can be 
 | `build-tool-package.ps1` | Builds the console, packs `runtime/src/Fyrd.Server` and checks the package holds the `fyrd` command at the plugin version with the console, skills and guide; writes `path` |
 | `build-plugin-zip.ps1` | Zips the plugin files; writes `path` |
 | `build-marketplace.ps1` | Writes `marketplace.json`, pointing the plugin at the zip's release URL with its sha256; writes `path` |
+| `update-marketplace-branch.ps1` | Checks `marketplace.json` points at the zip, then commits it to the `marketplace` branch through the GitHub API (no force; nothing when unchanged) |
 | `invoke-all-tests.ps1` | Runs every test suite, stopping at the first failure |
 | `invoke-tests.ps1` | Runs the Pester tests under `scripts/` with Pester 6.2.0 |
 | `publish-release.ps1` | Checks the tag is missing or on the pushed commit, and that `marketplace.json` points at the zip, then runs `gh release create` with the three assets |
