@@ -1,6 +1,6 @@
 # Plan: Judge and Advisor personas, adversarial specifying, Builders need plans
 
-Status: plan only (no persona, skill or code changes in this branch). Base: `main` at 26a67eb, plugin 0.2.78.
+Status: implemented in this PR (plugin 0.2.79, from `main` at 26a67eb, plugin 0.2.78). The owner's decisions and where the implementation departs from the draft below are under "Settled decisions and implementation notes".
 
 ## Goal
 
@@ -205,6 +205,23 @@ Default: **one PR** (personas, Controller, peasant skill, tests, docs, history f
 - **Judge/Advisor in `fyrd:peasant` Tear down**: busy confirmation would block archiving a finished Judge; the exemption must be exact (after its `Done:` only).
 - **Plan files in repos**: rule 3 forces plan files into customer repos' PRs; some repos forbid `docs/plans`. The Builder text says "the repo's own plans folder if it has one, else `docs/plans`"; the CLAUDE.md-style "No Fyrd data in repos" bullet must not be read as forbidding it (a plan is project work product, not Fyrd runtime data): add a clause to the Builder's bullet.
 - **Existing sessions** keep their old personas until recycled and a new snapshot exists; a mixed fleet (old Builders, new Controller) is fine (old Builders never ask for a judge), a new Builder under an old Controller would ask for a judge that Controller can't serve (it refuses "no persona for that role"): launch a new controller after the snapshot rebuild.
+
+## Settled decisions and implementation notes
+
+The owner settled these; the "Open decisions" below keep the original wording and recommendations.
+
+- Decision 1: Judge and Advisor both use `claude-opus-5-5`.
+- Decision 4: only a Builder, Researcher, Reviewer, Validator or Investigator may ask for an Advisor. The Monitor and the Tuner keep "Ask the owner directly" plus the sentence "You are a standing session: ask the owner, not an advisor."; the Judge and the Advisor have their own wording of that bullet; the Controller asks the owner.
+- Decision 5: a written plan is always required, a bug fix included. Competing proposals and a Judge only when more than one fix or approach is viable; a change with one viable approach gets a short plan and no proposals. The plan is still committed to the repo in the Builder's first PR.
+- Decision 10: the final plan lives in `docs/plans/` (or the repo's own plans folder); competing proposals are committed as files on the same branch for the Judge to read. A Builder deletes the `proposal-<letter>.md` files in a commit before it asks for validation, so the PR keeps only the plan; the plan carries the Judge's readout and names the proposal it came from.
+- Decisions 2, 3, 6, 7, 8, 9, 11, 12, 13 and 14 follow the recommendations above (structured readout sent to the requester and the producers; the Controller starts and archives both; neither is started by hand; both count toward the session cap; the Judge never asks the owner and uses `escalate`; an Advisor survives a recycled asker; the Investigator specifies only a fix plan adversarially; two judged rounds at most; two to four writers; read-only per-proposal Judge workers).
+
+Where the implementation differs from the draft above:
+
+- The Builder's new step is step 2 ("Have a plan"); the later steps moved up by one (the Reviewer, the review-data-modeling skill and the tests that quote step numbers follow).
+- The Researcher gets a short `# Peers` section for the Judge and Advisor lines. The Specifying adversarially section sits before `# Build rules` in the Builder, and before `# Workers` in the Researcher and the Investigator.
+- The Judge's verdicts include `escalate`, so a decision that needs the owner has a place in the readout.
+- The shared section is about 400 words, a little over the draft's 350 target.
 
 ## Open decisions for the owner
 
