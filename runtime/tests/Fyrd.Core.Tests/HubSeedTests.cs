@@ -5,7 +5,7 @@ namespace Fyrd.Core.Tests;
 /// <summary>Checks the checked-in hub persona seeds under <c>skills/&lt;id&gt;/SKILL.md</c>, the persona skills of the fyrd plugin.</summary>
 public sealed class HubSeedTests : IDisposable
 {
-    private static readonly string[] Ids = ["builder", "controller", "investigator", "monitor", "researcher", "reviewer", "tuner", "validator"];
+    private static readonly string[] Ids = ["advisor", "builder", "controller", "investigator", "judge", "monitor", "researcher", "reviewer", "tuner", "validator"];
     private readonly TempHome _home = new();
 
     public void Dispose() => _home.Dispose();
@@ -415,10 +415,51 @@ public sealed class HubSeedTests : IDisposable
         var d = Get("controller").Definition;
         Assert.Contains("\"Investigate {input}\"", d, StringComparison.Ordinal);
         Assert.Contains("`fyrd:investigate`", d, StringComparison.Ordinal);
-        Assert.Contains("`monitor`, `investigator` and `tuner`", d, StringComparison.Ordinal);
+        Assert.Contains("`monitor`, `investigator`, `tuner`, `judge` and `advisor`", d, StringComparison.Ordinal);
         // Nothing loads a persona skill as a subagent any more: other personas are sessions the controller introduces.
         Assert.DoesNotContain("`fyrd:validator`", d, StringComparison.Ordinal);
         Assert.DoesNotContain("`fyrd:reviewer`", d, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Judge_DefaultsToOpus_SingleUse_AndReadsOutAVerdict()
+    {
+        var p = Get("judge");
+        Assert.Equal("Judge", p.Name);
+        Assert.Equal("claude-opus-5-5", p.Model);
+        var d = p.Definition;
+        foreach (var s in new[] { "# The judgement", "# The readout", "# After the readout", "`select <proposal id>`", "`blend`", "`replace <proposal ids>`", "`escalate`", "Verdict:", "by reference",
+                     "a judge is single-use", "Do not answer follow-up questions", "Your controller archives you", "`Done: verdict <select|blend|replace|escalate> for <work item>`",
+                     "Blocked: a judge is never recycled", "send links to files or artifacts, not the text", "Judge read-only" })
+            Assert.Contains(s, d, StringComparison.Ordinal);
+        Assert.True(d.IndexOf("# The judgement", StringComparison.Ordinal) < d.IndexOf("# The readout", StringComparison.Ordinal));
+        Assert.True(d.IndexOf("# The readout", StringComparison.Ordinal) < d.IndexOf("# Workers", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Advisor_AnswersAlways_AsksTheOwnerOnLowConfidence_AndNeverApproves()
+    {
+        var p = Get("advisor");
+        Assert.Equal("Advisor", p.Name);
+        Assert.Equal("claude-opus-5-5", p.Model);
+        var d = p.Definition;
+        foreach (var s in new[] { "Answer:", "Confidence: high | medium | low", "Basis:", "Owner:", "Caveats:", "`AskUserQuestion`", "Not mine: ask your controller for a judge",
+                     "an advice message is not approval", "exactly one session", "Every reply to your asker includes an answer", "never `high` by inference", "Internal precedent", "External:" })
+            Assert.Contains(s, d, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Controller_ServesJudgesOnceAndAdvisorsPerAsker()
+    {
+        var d = Get("controller").Definition;
+        foreach (var s in new[] { "Never reuse a Judge, never recycle one", "`judge-<requester suffix>-<n>`", "When the Judge sends `Done: verdict …`, archive it at once", "without the busy confirmation",
+                     "send links to files or artifacts, not the text", "One per asking session", "a map from each asker's session id to its advisor's title and session id",
+                     "An asker that asks for a second advisor gets its first one back", "Refuse a Monitor, a Tuner", "tear the Advisor down with it", "`Advisor: <its title and session id>`",
+                     "[\"fyrd-hub\", \"fyrd-role-judge\", \"fyrd-parent-<your session id>\"]", "[\"fyrd-hub\", \"fyrd-role-advisor\", \"fyrd-parent-<your session id>\"]" })
+            Assert.Contains(s, d, StringComparison.Ordinal);
+        // A Judge is never an idle child to recycle, and the Controller itself writes no plans.
+        Assert.Contains("A Judge is never \"an idle child to recycle\"", d, StringComparison.Ordinal);
+        Assert.Contains("for a plan or spec of a project, start a Researcher", d, StringComparison.Ordinal);
     }
 
     [Fact]

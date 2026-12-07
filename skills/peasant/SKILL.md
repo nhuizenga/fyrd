@@ -14,7 +14,7 @@ The Lead role is not defined. For "Start a new lead…", reply "The Lead role is
 
 ## Start (or recycle) a peasant
 
-Request: "Start a new builder/reviewer/validator/investigator [suffix]". The task is `Wait for your task.`
+Request: "Start a new builder/reviewer/validator/investigator [suffix]" (a judge or an advisor is not started this way: see Judge and advisor requests). The task is `Wait for your task.`
 
 Tuner starts and manual runs go to `fyrd:tune`, not this skill. Monitors go to `fyrd:watch`. A peasant's `Need a <role> for <work item>` is the Controller prompt's Persona requests; it uses Start below to create a new session.
 
@@ -46,6 +46,12 @@ Decide first, ask second, change last: nothing is archived and no trigger is del
 8. Add the session id to your swarm list. Reply with the title and session id, and stop.
 
 A later task for a running peasant goes in `mcp__claude-code-remote__send_message` (`session_id`, `message`). The first task always goes in `prompt`. A message that gives a Builder new work must include a `Base branch:` line (the branch the owner names, else `the repo's default branch`).
+
+## Judge and advisor requests (not started from here)
+
+A Judge and an Advisor are served from the Controller prompt's Persona requests, which use Start's steps 4 to 8 (repo, session cap, create) but not its recycle steps: never reuse, recycle or take over a Judge (start a fresh one for every request), and an Advisor is reused for its asking session. A Judge is archived on its `Done: verdict …` without the busy confirmation below, and an Advisor goes with its asker.
+
+The owner doesn't start them by hand. For "Start a new judge…" or "Start a new advisor…", reply "A judge or an advisor is started by the session that needs one; I won't start one by hand" and start nothing. The owner can still run `/fyrd:judge` or `/fyrd:advisor` in any session to read the persona.
 
 ## Owner asks for a validation or review
 
@@ -79,7 +85,7 @@ Reply with what you sent and to whom.
 Request: "Tear down {name}".
 
 1. Find the session by title as in Start step 2. Only tear down your own children; never archive yourself, another controller or another swarm's session. A standing session (a Monitor or the Tuner) only when the owner asks in a plain turn. If unsure, confirm with `AskUserQuestion`.
-2. Call `mcp__claude-code-remote__get_session`. If it is busy (`status_bucket` `working` or `blocked`, or its tags include `fyrd-workers-running`), ask with `AskUserQuestion` (`Tear down anyway`, `Cancel`) before going on.
+2. Call `mcp__claude-code-remote__get_session`. If it is busy (`status_bucket` `working` or `blocked`, or its tags include `fyrd-workers-running`), ask with `AskUserQuestion` (`Tear down anyway`, `Cancel`) before going on. Skip this question for a Judge that has sent `Done: verdict …`, and for an Advisor whose asker you are tearing down. Tearing down a session that has an Advisor tears the Advisor down with it.
 3. For a Monitor or the Tuner, first find its trigger with `mcp__claude-code-remote__list_triggers` (name equals the session's title, or use the trigger id it reported) and call `mcp__claude-code-remote__delete_trigger` with `trigger_id`. A PR Monitor may have none.
 4. Call `mcp__claude-code-remote__archive_session` with `session_id`. Never rely on a Monitor or the Tuner to stop itself.
 5. Say what was torn down.

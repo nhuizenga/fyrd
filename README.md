@@ -6,13 +6,15 @@ Fyrd is a Claude Code plugin. `/fyrd:up` starts a local console (a .NET service 
 
 | Role | Does |
 | --- | --- |
-| Builder | Builds one piece of work and sees its pull requests through validation and review |
+| Builder | Plans, builds and sees one piece of work through validation and review: it never builds without a plan, and writes its own, adversarially, when it isn't given one |
 | Researcher | Researches a request and builds an implementation plan with you |
 | Validator | Checks that a branch or pull request does what its spec says |
 | Reviewer | Reviews a branch, pull request or implementation plan |
 | Investigator | Looks into a failing run, an incident or a suspected bug and recommends what to do |
 | Monitor | Watches one pull request or Slack channel |
 | Tuner | Reviews finished Fyrd work and proposes changes to the Fyrd personas and skills, in a private claude.ai artifact |
+| Judge | Decides between competing proposals for the session that asked: selects one, or sends them back to be blended or replaced. Used once, and torn down right after its readout |
+| Advisor | Answers one session's specific questions from precedent and best practice so you aren't asked, and asks you only when it can't answer with high confidence |
 
 The repository is public and MIT licensed.
 
@@ -50,7 +52,7 @@ In the console, open Sessions and select **New controller**, pinned at the top o
 All of Fyrd's prompts are skills of this plugin, at `skills/<name>/SKILL.md`, loaded as `fyrd:<name>`.
 
 - **Request skills** (`kind: controller-skill`), one per request type, which controllers use to start and tear down sessions: `/fyrd:build`, `/fyrd:research`, `/fyrd:investigate`, `/fyrd:watch`, `/fyrd:tune` and `/fyrd:peasant` (start, recycle or tear down a peasant). See [docs/controller-skills.md](docs/controller-skills.md).
-- **Persona skills** (`kind: persona`), the full instructions of each role: `/fyrd:builder`, `/fyrd:controller`, `/fyrd:investigator`, `/fyrd:monitor`, `/fyrd:researcher`, `/fyrd:reviewer`, `/fyrd:tuner`, `/fyrd:validator`. Fyrd gives each session its persona in its system prompt, and no session loads a persona by itself (each sets `disable-model-invocation: true`): a session's subagents are workers of its own role, and a Validator, Reviewer or Investigator is a session of its own that the controller introduces; you can run one in any session to make it act in that role, or to read it; `/fyrd:controller` is only for reading, since Fyrd sends the controller persona to each controller it launches.
+- **Persona skills** (`kind: persona`), the full instructions of each role: `/fyrd:advisor`, `/fyrd:builder`, `/fyrd:controller`, `/fyrd:investigator`, `/fyrd:judge`, `/fyrd:monitor`, `/fyrd:researcher`, `/fyrd:reviewer`, `/fyrd:tuner`, `/fyrd:validator`. Fyrd gives each session its persona in its system prompt, and no session loads a persona by itself (each sets `disable-model-invocation: true`): a session's subagents are workers of its own role, and a Validator, Reviewer or Investigator is a session of its own that the controller introduces; you can run one in any session to make it act in that role, or to read it; `/fyrd:controller` is only for reading, since Fyrd sends the controller persona to each controller it launches.
 - **Session skills**, parts of a role's instructions that only some tasks need: `fyrd:stacked-pull-requests`, which a Builder loads when its work is split into more than one pull request, `fyrd:validate-dbt`, which a Builder, its workers and a Validator load for a change to a dbt project, and `fyrd:review-data-modeling`, which the Reviewer's `data-modeling` finder loads on a dbt or warehouse diff (when a Builder asks for it or triage finds one). You edit them under **Settings › Session skills**.
 - **`fyrd:checkouts`**, a plain skill any session with the plugin can load (it names no role, and a session may load it by itself): it lists the session's git clones and worktrees (repo, branch, clone or worktree, path) with `skills/checkouts/checkouts.mjs`, finds each branch's pull requests through GitHub's REST API as `fyrd:github` shows, and reports them in a `fyrd-prs` block (see [Sessions and pull requests](#sessions-and-pull-requests)). The Monitor (in PR mode) and Researcher personas run it after they or a worker change a branch, worktree or pull request.
 - **`fyrd:github`**, a plain skill every session with the plugin can load: how to read and write GitHub with the `gh` CLI's REST route (`gh api`), since the built-in GitHub MCP tools are retired and GraphQL is refused in cloud sessions. It documents the `fyrd gh` command (the plugin's `bin/fyrd`, with `skills/github/gh.mjs`): `pr`, `review`, `reply`, `threads`, `resolve`, `open-draft`, `ready`, `draft`, `checks`, `rerun-failed`, `stack`, `search`, and `auto-merge` and `merge`, which refuse unless `--owner-approved` is passed (`merge` also needs `--expected-head <sha>`), a flag only the owner's own plain turn may cause. Every persona's Working in Fyrd points at it.

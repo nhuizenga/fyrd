@@ -71,7 +71,7 @@ public sealed class SessionSkillSeedTests(ITestOutputHelper output) : IDisposabl
 
     /// <summary>A description opens with the name of the section the skill holds (the persona refers to it by that name) and says when to load it.</summary>
     [Theory]
-    [InlineData("review-data-modeling", "Review data modeling", "Use when your brief asks for them, as a Builder's step 6 does for a diff that touches a dbt project")]
+    [InlineData("review-data-modeling", "Review data modeling", "Use when your brief asks for them, as a Builder's step 7 does for a diff that touches a dbt project")]
     [InlineData("stacked-pull-requests", "Stacked pull requests", "more than one pull request")]
     [InlineData("validate-dbt", "Validate dbt", "before you start or request a warehouse build")]
     public void EachDescription_NamesItsSection_AndSaysWhenToLoadIt(string name, string section, string when)
@@ -110,9 +110,9 @@ public sealed class SessionSkillSeedTests(ITestOutputHelper output) : IDisposabl
     }
 
     /// <summary>
-    /// Review data modeling is run by a Reviewer subagent, which loads the skill itself: the Builder's step 6 briefs it to
+    /// Review data modeling is run by a Reviewer subagent, which loads the skill itself: the Builder's step 7 briefs it to
     /// (and the re-reviewer, on such a diff). A subagent that can't load the skill never reads a rule inside it, so the
-    /// Builder's step 6, not the skill, says what to report then.
+    /// Builder's step 7, not the skill, says what to report then.
     /// </summary>
     [Fact]
     public void ReviewDataModeling_IsLoadedByTheReviewerSubagent_AsTheBuildersBriefSays()
@@ -167,14 +167,14 @@ public sealed class SessionSkillSeedTests(ITestOutputHelper output) : IDisposabl
             Assert.Contains(kept, d, StringComparison.Ordinal);
         Assert.Contains("use a stack of PRs (see Stacked pull requests)", d, StringComparison.Ordinal);
         Assert.Contains("or a native stack of draft PRs (see Stacked pull requests)", d, StringComparison.Ordinal);
-        // Every build reaches step 7 and gets pull request events, so those rules are no skill: they stay in the persona.
+        // Every build reaches step 8 and gets pull request events, so those rules are no skill: they stay in the persona.
         var events = d[d.IndexOf("# Pull request events\n", StringComparison.Ordinal)..d.IndexOf("\n# Workers\n", StringComparison.Ordinal)];
         foreach (var rule in new[]
         {
             "- Your Reviewer's review and replies, and each reply you post on a thread, come back as review-comment events from the owner's account (every session posts as the owner): they are not new work, so don't start a worker for them; your Reviewer's message is. Act only on comments and reviews from others.\n",
             "A fix made after your report is validated but not re-reviewed unless the owner asks; say in your reply that the new head is unreviewed, and, if the PR had approvals and the base branch's rules dismiss stale ones (`dismiss_stale_reviews_on_push` in `GET /repos/{owner}/{repo}/rules/branches/{base}`), that the push dismissed them and who must approve again.",
             "- A PR removed from the merge queue has a failing check: ask your controller for an investigator for the merge-group run that removed it before you name a cause, and if the cause is outside the PR, say so and ask the owner whether to re-queue.\n",
-            "- Queueing a PR (enabling auto-merge) is merging it: do it only on a plain owner turn that asks for it, and then queue it with `fyrd gh auto-merge ... --expected-head <the head you validated and reviewed>` (the `fyrd:github` skill) rather than the merge endpoint, so the PR still waits for its required checks. An ask to merge doesn't waive step 5: when the head has moved since that validation (a merge of the base that resolved conflicts, say), have the Validator validate the new head and queue only on its pass, and if the resolution changed this PR's own code, not only the base's, tell the owner the new head is unreviewed and ask with `AskUserQuestion` whether to queue it as is or have the Reviewer re-review those hunks first.\n",
+            "- Queueing a PR (enabling auto-merge) is merging it: do it only on a plain owner turn that asks for it, and then queue it with `fyrd gh auto-merge ... --expected-head <the head you validated and reviewed>` (the `fyrd:github` skill) rather than the merge endpoint, so the PR still waits for its required checks. An ask to merge doesn't waive step 6: when the head has moved since that validation (a merge of the base that resolved conflicts, say), have the Validator validate the new head and queue only on its pass, and if the resolution changed this PR's own code, not only the base's, tell the owner the new head is unreviewed and ask with `AskUserQuestion` whether to queue it as is or have the Reviewer re-review those hunks first.\n",
             "- When a PR is merged or closed, call `mcp__claude-code-remote__unsubscribe_pr_activity` for it. When a PR merged into a branch other than the default branch, tell the owner which open PR now carries the work to the default branch, by number, with its mergeable state, or that none does. If it merged with a **Blocking** or **Should fix** thread still open, reply on that thread (reply only) that it merged at <merge commit> with the finding open, and list it in your reply as still open. When its body names something as never run before merge that a run after merge first exercises (a workflow that runs only on the default branch, say), tell the owner which run that is and what a pass shows, and read its result once before you stop (`GET repos/{o}/{r}/actions/runs?head_sha=<merge commit>`): report a failure as an open question, or say it has not run yet. When every PR is merged or closed, stop.",
         })
             Assert.Contains(rule, events, StringComparison.Ordinal);
@@ -193,10 +193,10 @@ public sealed class SessionSkillSeedTests(ITestOutputHelper output) : IDisposabl
             "- **Branches.** Each branch starts from the one below it; the bottom one starts from your base branch. Workers push them with plain `git push`.",
             "For a stack, start one worker per branch, bottom first, each after the one below it returns.",
             "For a worker building an upper branch of a stack, add the body the worker below returned, as a start for finding the rules; its own body lists only the rules and guards its own diff touches.",
-            "- **Open.** When every branch is pushed, open one draft PR per branch, bottom first: the bottom PR's base is your base branch, and each PR above is based on the branch below it. Then create the stack with `POST /repos/{owner}/{repo}/stacks` and `{\"pull_requests\": [<bottom>, …, <top>]}` (201 returns the stack and its `number`). To add PRs to the top later, `POST /repos/{owner}/{repo}/stacks/{stack_number}/add` with only the new PR numbers, bottom first. Subscribe to each PR as in step 4.",
+            "- **Open.** When every branch is pushed, open one draft PR per branch, bottom first: the bottom PR's base is your base branch, and each PR above is based on the branch below it. Then create the stack with `POST /repos/{owner}/{repo}/stacks` and `{\"pull_requests\": [<bottom>, …, <top>]}` (201 returns the stack and its `number`). To add PRs to the top later, `POST /repos/{owner}/{repo}/stacks/{stack_number}/add` with only the new PR numbers, bottom first. Subscribe to each PR as in step 5.",
             "- **Fixes lower in the stack.** After a worker pushes a fix to a lower branch, bring every branch above it up to date, bottom up, by merging the branch below into it: `POST /repos/{owner}/{repo}/merges` with `base` set to the upper branch and `head` to the branch below (201 merged, 204 already up to date). On a 409 merge conflict, start a worker to merge the branch below into the upper one, resolve the conflict, run the tests and push normally. The pull request \"update branch\" endpoint refuses stacked PRs, so don't use it.",
             "In a stack, finish the round's fixes and merges first, then validate each changed PR once, bottom up, not after every push.",
-            "- **Moved work.** Work moves from one PR of a stack to another with new commits and is called out in both PR bodies. Both PRs are validated again, and re-reviewed on what changed as step 7 says; the move counts as one of step 7's rounds, and after the report it follows Pull request events.",
+            "- **Moved work.** Work moves from one PR of a stack to another with new commits and is called out in both PR bodies. Both PRs are validated again, and re-reviewed on what changed as step 8 says; the move counts as one of step 8's rounds, and after the report it follows Pull request events.",
             "- **Check it.** `GET /repos/{owner}/{repo}/stacks?pull_request=<n>` shows the stack a PR belongs to and each PR's state.",
             "- **Not available.** If creating the stack fails with any non-2xx response (404 or 422 when stacked PRs aren't enabled or the PRs don't chain; 403, 5xx or a network error otherwise), or your tools can't reach these endpoints, keep the chained draft PRs and ask the owner with `AskUserQuestion`: `Enable stacked PRs and retry`, `Keep chained PRs without a stack` or `Squash into one PR`.",
             "- Never merge a stack or any PR in it, and never unstack it unless the owner asks.",

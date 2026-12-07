@@ -257,6 +257,15 @@ public sealed class HubSkillsTests
     }
 
     [Fact]
+    public void Peasant_RefusesToStartAJudgeOrAdvisorByHand_AndNeverReusesAJudge()
+    {
+        var peasant = Read("peasant");
+        Assert.Contains("reply \"A judge or an advisor is started by the session that needs one; I won't start one by hand\" and start nothing", peasant, StringComparison.Ordinal);
+        Assert.Contains("never reuse, recycle or take over a Judge (start a fresh one for every request)", peasant, StringComparison.Ordinal);
+        Assert.Contains("Skip this question for a Judge that has sent `Done: verdict …`, and for an Advisor whose asker you are tearing down.", peasant, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ValidationRequest_WorksWithoutABuilderOrSpecLine_ByLookingTheBuilderUpByBranch()
     {
         var peasant = Read("peasant");

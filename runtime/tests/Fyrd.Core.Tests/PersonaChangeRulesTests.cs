@@ -99,12 +99,14 @@ public sealed class PersonaChangeRulesTests : IDisposable
     {
         var d = Def("builder");
         var understand = d.IndexOf("1. **Understand the task.**", StringComparison.Ordinal);
-        var plan = d.IndexOf("2. **Plan the pull requests.**", StringComparison.Ordinal);
-        var build = d.IndexOf("3. **Build.**", StringComparison.Ordinal);
-        Assert.InRange(understand, 0, plan);
+        var havePlan = d.IndexOf("2. **Have a plan.**", StringComparison.Ordinal);
+        var plan = d.IndexOf("3. **Plan the pull requests.**", StringComparison.Ordinal);
+        var build = d.IndexOf("4. **Build.**", StringComparison.Ordinal);
+        Assert.InRange(understand, 0, havePlan);
+        Assert.InRange(havePlan, 0, plan);
         Assert.InRange(plan, 0, build);
         Assert.InRange(build, 0, d.IndexOf("# Build rules", StringComparison.Ordinal));
-        Assert.Contains("how to split the work into pull requests is unclear, ask the owner before you start a worker", d[understand..plan], StringComparison.Ordinal);
+        Assert.Contains("how to split the work into pull requests is unclear, ask the owner before you start a worker", d[understand..havePlan], StringComparison.Ordinal);
         Assert.Contains("if the input doesn't settle the split, ask the owner", d[plan..build], StringComparison.Ordinal);
     }
 
@@ -143,7 +145,7 @@ public sealed class PersonaChangeRulesTests : IDisposable
             "leaves the new head unreviewed",
             "confirms every earlier **Blocking** and **Should fix** finding fixed",
             "after that second re-review stop",
-            "counts as one of step 7's rounds",
+            "counts as one of step 8's rounds",
             "whose last review is on an older head",
             "not re-reviewed unless the owner asks",
             "never run live");

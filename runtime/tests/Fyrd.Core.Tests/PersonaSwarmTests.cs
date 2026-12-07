@@ -129,7 +129,7 @@ public sealed class PersonaSwarmTests : IDisposable
         Assert.DoesNotContain("Reviewer subagent", text, StringComparison.Ordinal);
     }
 
-    private static readonly string[] Peasants = ["builder", "researcher", "reviewer", "validator", "monitor", "investigator", "tuner"];
+    private static readonly string[] Peasants = ["builder", "researcher", "reviewer", "validator", "monitor", "investigator", "tuner", "judge", "advisor"];
 
     [Fact]
     public void Builder_NoInSessionPersonaSubagents()
@@ -155,12 +155,82 @@ public sealed class PersonaSwarmTests : IDisposable
     public void Builder_ReviewOnlyAfterValidationPasses()
     {
         var d = Def("builder");
-        var validate = d.IndexOf("5. **Validate.**", StringComparison.Ordinal);
-        var review = d.IndexOf("6. **Ask for review.** Never ask for review before validation passes.", StringComparison.Ordinal);
-        Assert.True(validate > 0 && review > validate, "review is asked for only after validation, in step 6");
+        var validate = d.IndexOf("6. **Validate.**", StringComparison.Ordinal);
+        var review = d.IndexOf("7. **Ask for review.** Never ask for review before validation passes.", StringComparison.Ordinal);
+        Assert.True(validate > 0 && review > validate, "review is asked for only after validation, in step 7");
         // The Reviewer marks the PR ready, so the Builder no longer does.
         Assert.DoesNotContain("**Mark ready.**", d, StringComparison.Ordinal);
         Assert.Contains("it approves and marks the PR ready itself", d, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Builder_AsksForAJudgeAndAnAdvisor()
+    {
+        var d = Def("builder");
+        foreach (var s in new[] { "`Need a judge for <work item>: <criteria>`", "`Need an advisor for <question>`", "You keep it for the whole of your work", "A Judge is used once" })
+            Assert.Contains(s, d, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Builder_NeverBuildsWithoutAPlan()
+    {
+        var d = Def("builder");
+        var havePlan = d.IndexOf("2. **Have a plan.**", StringComparison.Ordinal);
+        var build = d.IndexOf("4. **Build.**", StringComparison.Ordinal);
+        var rules = d.IndexOf("# Build rules", StringComparison.Ordinal);
+        var specifying = d.IndexOf("# Specifying adversarially", StringComparison.Ordinal);
+        Assert.True(havePlan > 0 && havePlan < build && build < specifying && specifying < rules, "the plan step precedes the Build step and the section precedes the Build rules");
+        var step = d[havePlan..d.IndexOf("3. **Plan the pull requests.**", StringComparison.Ordinal)];
+        foreach (var s in new[] { "Never start a worker that builds without an implementation plan, a bug fix included", "commit it to the repo as part of your first PR", "in the bottom PR of a stack",
+                     "the repo's own plans folder", "not Fyrd runtime data", "A change with only one viable approach", "still gets a written plan", "needs no competing proposals", "from the Investigator's root cause",
+                     "Delete the `proposal-<letter>.md` files from the tree in a commit before you ask for validation", "`docs/plans/<yyyy-mm-dd>-<topic>.md`" })
+            Assert.Contains(s, step, StringComparison.Ordinal);
+        Assert.Contains("Follow the plan; where the code disagrees with the plan, stop and return `blocked`, don't improvise.", d, StringComparison.Ordinal);
+        Assert.Contains("the plan it follows (its path in the diff, or the supplied plan's link) and any deviation from it", d, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Researcher_RunsAdversarialPlanningBeforeTheFinalPlan()
+    {
+        var d = Def("researcher");
+        var research = d.IndexOf("3. **Research workers**", StringComparison.Ordinal);
+        var proposals = d.IndexOf("`write: proposal <letter>`", StringComparison.Ordinal);
+        var judge = d.IndexOf("`Need a judge for <work item>: <criteria in a line>`", StringComparison.Ordinal);
+        var plan = d.IndexOf("**Only then continue.**", StringComparison.Ordinal);
+        Assert.True(research > 0 && research < proposals && proposals < judge && judge < plan, "research, then proposals, then the judge, then the plan");
+        var step5 = d[d.IndexOf("5. **Plan worker.**", StringComparison.Ordinal)..d.IndexOf("6. **Review the plan.**", StringComparison.Ordinal)];
+        var askJudge = step5.IndexOf("Ask your controller for the Judge", StringComparison.Ordinal);
+        var writePlan = step5.IndexOf("`write: plan`", StringComparison.Ordinal);
+        Assert.True(askJudge >= 0 && askJudge < writePlan, "step 5 asks for the Judge before it starts the `write: plan` worker");
+        Assert.Contains("act on its verdict, and only then start a worker `write: plan`", step5, StringComparison.Ordinal);
+        Assert.Contains("a judge is never reused", d, StringComparison.Ordinal);
+        Assert.Contains("`Need an advisor for <question>`", d, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Investigator_SpecifiesAFixPlanAdversarially_ButNotARootCauseHunt()
+    {
+        var d = Def("investigator");
+        Assert.Contains("A root-cause hunt is not a plan", d, StringComparison.Ordinal);
+        Assert.Contains("the proposals are private claude.ai artifacts, never committed files", d, StringComparison.Ordinal);
+        Assert.Contains("`Need an advisor for <question>`", d, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Reviewer_AndValidator_CheckThatABuildersPrCarriesItsPlan()
+    {
+        var r = Def("reviewer");
+        Assert.Contains("**Plan present.** A Builder's PR carries its plan", r, StringComparison.Ordinal);
+        Assert.Contains("a plan with neither is a **Should fix** when the owner didn't supply it", r, StringComparison.Ordinal);
+        Assert.Contains("A plan the PR names or carries in its diff is a spec source", Def("validator"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void StandingSessions_AndTheControllerAreNotServedByAnAdvisor()
+    {
+        Assert.Contains("You are a standing session: ask the owner, not an advisor.", Def("monitor"), StringComparison.Ordinal);
+        Assert.Contains("do not apply to you: you are a standing session", Def("tuner"), StringComparison.Ordinal);
+        Assert.Contains("Refuse a Monitor, a Tuner", Def("controller"), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -234,6 +304,8 @@ public sealed class PersonaSwarmTests : IDisposable
     [InlineData("monitor")]
     [InlineData("investigator")]
     [InlineData("tuner")]
+    [InlineData("judge")]
+    [InlineData("advisor")]
     public void Peasant_PeerMessagesFromIntroducedPeersAreWork(string id)
     {
         var d = Def(id);
@@ -254,6 +326,8 @@ public sealed class PersonaSwarmTests : IDisposable
     [InlineData("monitor")]
     [InlineData("investigator")]
     [InlineData("tuner")]
+    [InlineData("judge")]
+    [InlineData("advisor")]
     public void Peasant_SameTypeSubagentsOnly_OthersThroughController(string id)
     {
         var d = Def(id);
