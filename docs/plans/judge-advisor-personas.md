@@ -102,7 +102,7 @@ Caveats: <what would change the answer>
 All edits below go in the persona's `# Your job` (or equivalent) and, for the shared bullet, `# Working in Fyrd`. Each persona's text is also hashed into `skills/persona-seed-history.json` (regenerate).
 
 1. **`skills/builder/SKILL.md`** (rule 3, rule 2, advisor):
-   - Replace step 1's last sentence about bug fixes: keep the Investigator-first rule for an unconfirmed cause, and add **step 2 "Get a plan"** (renumber the rest; update every "step 5/6/7" cross-reference in the text and in `SessionSkillSeedTests`, `PersonaSwarmTests` strings that quote steps):
+   - Replace step 1's last sentence about bug fixes: keep the Investigator-first rule for an unconfirmed cause, and add **step 2 "Get a plan"** (renumber the rest, each later step moves down by one; update every "step 5/6/7" cross-reference in the text and in `SessionSkillSeedTests`, `PersonaSwarmTests` strings that quote steps):
      > 2. **Have a plan.** Never start a worker that builds without an implementation plan. If your task links one (a plan or spec file, a Researcher's artifact, an Investigator's recommended fix with its files), read it and check it fits the goal; that is your plan. Otherwise, including when the task is to fix a bug (build from the Investigator's root cause), write one before any build worker: follow **Specifying adversarially** below, and commit it to the repo as part of your first PR (`docs/plans/<yyyy-mm-dd>-<topic>.md`, or the repo's own plans folder, at the repo root of the branch; never in a stack's top PR only: in the bottom PR, so each PR carries what it uses). A plan the task supplied is not committed again unless it is in an unmerged branch or an artifact, then commit a copy and link the source.
    - Add a `# Specifying adversarially` section (shared text, see below) before `# Build rules`.
    - Build workers' briefs gain: "Follow the plan at <path or link>; where the code disagrees with the plan, stop and return `blocked`, don't improvise." Add to Build rules bullet **PR body**: "the plan (path in the diff, or the supplied plan's link) and any deviation from it."
@@ -218,7 +218,7 @@ The owner settled these; the "Open decisions" below keep the original wording an
 
 Where the implementation differs from the draft above:
 
-- The Builder's new step is step 2 ("Have a plan"); the later steps moved up by one (the Reviewer, the review-data-modeling skill and the tests that quote step numbers follow).
+- The Builder's new step is step 2 ("Have a plan"); the later steps moved down by one (the Reviewer, the review-data-modeling skill, the stacked-pull-requests skill and the tests that quote step numbers follow).
 - The Researcher gets a short `# Peers` section for the Judge and Advisor lines. The Specifying adversarially section sits before `# Build rules` in the Builder, and before `# Workers` in the Researcher and the Investigator.
 - The Judge's verdicts include `escalate`, so a decision that needs the owner has a place in the readout.
 - The shared section is about 400 words, a little over the draft's 350 target.

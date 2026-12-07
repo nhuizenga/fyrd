@@ -145,7 +145,7 @@ public sealed class PersonaChangeRulesTests : IDisposable
             "leaves the new head unreviewed",
             "confirms every earlier **Blocking** and **Should fix** finding fixed",
             "after that second re-review stop",
-            "counts as one of step 7's rounds",
+            "counts as one of step 8's rounds",
             "whose last review is on an older head",
             "not re-reviewed unless the owner asks",
             "never run live");
