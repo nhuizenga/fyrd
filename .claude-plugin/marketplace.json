@@ -8,8 +8,8 @@
       "name": "fyrd",
       "source": {
         "source": "archive",
-        "url": "https://github.com/nhuizenga/fyrd/releases/download/v0.2.77/fyrd-plugin-0.2.77.zip",
-        "sha256": "19af9165954c76ed74342d4dd31ac11361ba1225fecfc03399470c9685b0444b"
+        "url": "https://github.com/nhuizenga/fyrd/releases/download/v0.2.78/fyrd-plugin-0.2.78.zip",
+        "sha256": "88714192fa22f3647899415b259d5d5242a92ae4afd17dc52f78a1b2225ed266"
       },
       "description": "Build software with an army of specialized agents, managed from a one-click console."
     }
