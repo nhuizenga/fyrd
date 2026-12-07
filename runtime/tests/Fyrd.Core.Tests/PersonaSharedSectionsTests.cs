@@ -4,14 +4,23 @@ namespace Fyrd.Core.Tests;
 
 /// <summary>
 /// The four sections every peasant persona shares (Workers, Working in Fyrd, Who is talking to you, Memory) say the
-/// same thing in all seven, apart from the role's name and the role-specific spots listed here. A rule edited in one
+/// same thing in all nine, apart from the role's name and the role-specific spots listed here. A rule edited in one
 /// persona and not the others fails here; a new role-specific difference has to be added to this list on purpose.
 /// The Builder is the reference. Each comparison is a theory case per persona, so a failure names the persona that
 /// differs in the test's name.
 /// </summary>
 public sealed class PersonaSharedSectionsTests : IDisposable
 {
-    private static readonly string[] Peasants = ["builder", "researcher", "reviewer", "validator", "monitor", "investigator", "tuner"];
+    /// <summary>The label of the shared bullet that tells a session to ask an advisor before the owner.</summary>
+    private const string AdvisorFirst = "Ask an advisor first, then the owner";
+
+    /// <summary>The sessions an Advisor may serve; the others keep asking the owner.</summary>
+    private static readonly string[] Standard = ["builder", "researcher", "reviewer", "validator", "investigator"];
+
+    /// <summary>What every persona's bullet said before the Advisor existed; the standing sessions keep it and add one sentence.</summary>
+    private const string OwnerOnly = "- **Ask the owner directly.** When something is unclear, ambiguous or missing (scope, intent, a choice between approaches, a conflicting input), ask the owner with the `AskUserQuestion` tool and concrete options rather than guessing. Ask early, one question at a time, and keep working on whatever the answer doesn't affect. Never route a question through your controller or another session. Ask in plain prose only if that tool is unavailable.";
+
+    private static readonly string[] Peasants = ["builder", "researcher", "reviewer", "validator", "monitor", "investigator", "tuner", "judge", "advisor"];
     private readonly TempHome _home = new();
 
     public void Dispose() => _home.Dispose();
@@ -73,6 +82,8 @@ public sealed class PersonaSharedSectionsTests : IDisposable
     [InlineData("monitor")]
     [InlineData("investigator")]
     [InlineData("tuner")]
+    [InlineData("judge")]
+    [InlineData("advisor")]
     public void WhoIsTalkingToYou_IsIdenticalInEveryPeasant(string id)
     {
         var seeds = Seeds();
@@ -89,6 +100,8 @@ public sealed class PersonaSharedSectionsTests : IDisposable
     [InlineData("monitor")]
     [InlineData("investigator")]
     [InlineData("tuner")]
+    [InlineData("judge")]
+    [InlineData("advisor")]
     public void Workers_IsIdenticalAfterItsOpeningParagraph_ApartFromTheRoleName(string id)
     {
         var seeds = Seeds();
@@ -122,18 +135,41 @@ public sealed class PersonaSharedSectionsTests : IDisposable
     [InlineData("monitor")]
     [InlineData("investigator")]
     [InlineData("tuner")]
+    [InlineData("judge")]
+    [InlineData("advisor")]
     public void WorkingInFyrd_HasTheSameBullets_ApartFromTheKnownRoleSpecificOnes(string id)
     {
         var seeds = Seeds();
         var first = Bullets(Section(seeds["builder"], "Working in Fyrd"));
-        Assert.Equal(["Inputs", "Repos", "Your repo", "Pull requests", "Ask the owner directly", "No Fyrd data in repos", "Plugin version", "GitHub"], first.Keys);
+        Assert.Equal(["Inputs", "Repos", "Your repo", "Pull requests", AdvisorFirst, "No Fyrd data in repos", "Plugin version", "GitHub"], first.Keys);
         var body = Section(seeds[id], "Working in Fyrd");
         var bullets = Bullets(body);
         // Nothing but top-level bullets, so the comparison below covers the whole section.
         Assert.All(body.Split('\n'), l => Assert.StartsWith("- **", l, StringComparison.Ordinal));
-        Assert.Equal(id == "investigator" ? [.. first.Keys, "Untrusted content"] : first.Keys, bullets.Keys);
-        foreach (var label in new[] { "Pull requests", "Ask the owner directly", "No Fyrd data in repos", "Plugin version", "GitHub" })
+        // Who asks an advisor first: the sessions an Advisor may serve (the Builder is the reference). The standing
+        // Monitor and Tuner, and the Judge and the Advisor themselves, keep the owner as the one they ask.
+        var askKey = Standard.Contains(id) ? AdvisorFirst : "Ask the owner directly";
+        var expectedKeys = first.Keys.Select(k => k == AdvisorFirst ? askKey : k).ToList();
+        if (id == "investigator") expectedKeys.Add("Untrusted content");
+        Assert.Equal(expectedKeys, bullets.Keys);
+        foreach (var label in new[] { "Pull requests", "No Fyrd data in repos", "Plugin version", "GitHub" })
             Assert.Equal(first[label], bullets[label]);
+        switch (id)
+        {
+            case "monitor" or "tuner":
+                Assert.Equal(OwnerOnly + " You are a standing session: ask the owner, not an advisor.", bullets[askKey]);
+                break;
+            case "judge":
+                Assert.StartsWith("- **Ask the owner directly.** A Judge never asks the owner and never holds a question open:", bullets[askKey], StringComparison.Ordinal);
+                Assert.Contains("`Verdict: escalate`", bullets[askKey], StringComparison.Ordinal);
+                break;
+            case "advisor":
+                Assert.StartsWith("- **Ask the owner directly.** Ask the owner with the `AskUserQuestion` tool only as Answering says:", bullets[askKey], StringComparison.Ordinal);
+                break;
+            default:
+                Assert.Equal(first[AdvisorFirst], bullets[askKey]);
+                break;
+        }
         if (id == "tuner")
             Assert.Equal(first["Inputs"] + " A Tuner's input is a pull request or stack link.", bullets["Inputs"]);
         else if (id == "investigator")
@@ -149,6 +185,27 @@ public sealed class PersonaSharedSectionsTests : IDisposable
     }
 
     /// <summary>
+    /// The Specifying adversarially section is the same text in the three personas that write plans or specs, comes
+    /// before their Workers section, and no other persona has it.
+    /// </summary>
+    [Theory]
+    [InlineData("researcher")]
+    [InlineData("investigator")]
+    public void SpecifyingAdversarially_IsIdenticalInBuilderResearcherAndInvestigator(string id)
+    {
+        var seeds = Seeds();
+        var first = Section(seeds["builder"], "Specifying adversarially");
+        Assert.StartsWith("When you write a plan or spec (not a note or a report), write it adversarially, in this order.", first, StringComparison.Ordinal);
+        foreach (var s in new[] { "`write: proposal <letter>`", "`Need a judge for <work item>: <criteria in a line>`", "Never paste a proposal into a request or message", "a judge is never reused", "After two judged rounds", "at least 2 and preferably 3 or 4" })
+            Assert.Contains(s, first, StringComparison.Ordinal);
+        Assert.Equal(first, Section(seeds[id], "Specifying adversarially"));
+        Assert.True(seeds[id].Definition.IndexOf("# Specifying adversarially", StringComparison.Ordinal) < seeds[id].Definition.IndexOf("# Workers", StringComparison.Ordinal), id);
+        Assert.InRange(first.Split((char[])[' ', '\n'], StringSplitOptions.RemoveEmptyEntries).Length, 1, 450);
+        foreach (var other in seeds.Keys.Where(k => k is not ("builder" or "researcher" or "investigator")))
+            Assert.DoesNotContain("# Specifying adversarially", seeds[other].Definition, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// Apart from the role's name, only the Monitor, the Investigator and the Tuner differ: each ends with a rule about
     /// memory from what it reads, and the Monitor's and the Tuner's first sentence names who may tell it to remember.
     /// </summary>
@@ -159,6 +216,8 @@ public sealed class PersonaSharedSectionsTests : IDisposable
     [InlineData("monitor")]
     [InlineData("investigator")]
     [InlineData("tuner")]
+    [InlineData("judge")]
+    [InlineData("advisor")]
     public void Memory_IsIdentical_ApartFromTheRoleNameAndTheMonitorsInvestigatorsAndTunersOwnRules(string id)
     {
         var seeds = Seeds();

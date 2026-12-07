@@ -42,7 +42,7 @@ test("parseSeed hashes CRLF and LF text the same", () => {
 test("the history file contains the hash of every current persona, with valid hashes", () => {
   const history = JSON.parse(fs.readFileSync(path.join(root, HISTORY_FILE), "utf8"));
   const ids = personaIds(root);
-  assert.deepEqual(ids, ["builder", "controller", "investigator", "monitor", "researcher", "reviewer", "tuner", "validator"]);
+  assert.deepEqual(ids, ["advisor", "builder", "controller", "investigator", "judge", "monitor", "researcher", "reviewer", "tuner", "validator"]);
   assert.deepEqual(Object.keys(history).sort(), ids);
   for (const id of ids) {
     const h = hashPersona(parseSeed(id, fs.readFileSync(path.join(root, "skills", id, "SKILL.md"), "utf8")));
