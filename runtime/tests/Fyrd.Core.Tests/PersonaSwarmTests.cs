@@ -182,7 +182,8 @@ public sealed class PersonaSwarmTests : IDisposable
         Assert.True(havePlan > 0 && havePlan < build && build < specifying && specifying < rules, "the plan step precedes the Build step and the section precedes the Build rules");
         var step = d[havePlan..d.IndexOf("3. **Plan the pull requests.**", StringComparison.Ordinal)];
         foreach (var s in new[] { "Never start a worker that builds without an implementation plan, a bug fix included", "commit it to the repo as part of your first PR", "in the bottom PR of a stack",
-                     "the repo's own plans folder", "not Fyrd runtime data", "A change with only one viable approach", "still gets a written plan", "needs no competing proposals", "from the Investigator's root cause" })
+                     "the repo's own plans folder", "not Fyrd runtime data", "A change with only one viable approach", "still gets a written plan", "needs no competing proposals", "from the Investigator's root cause",
+                     "Delete the `proposal-<letter>.md` files from the tree in a commit before you ask for validation", "`docs/plans/<yyyy-mm-dd>-<topic>.md`" })
             Assert.Contains(s, step, StringComparison.Ordinal);
         Assert.Contains("Follow the plan; where the code disagrees with the plan, stop and return `blocked`, don't improvise.", d, StringComparison.Ordinal);
         Assert.Contains("the plan it follows (its path in the diff, or the supplied plan's link) and any deviation from it", d, StringComparison.Ordinal);
@@ -197,6 +198,11 @@ public sealed class PersonaSwarmTests : IDisposable
         var judge = d.IndexOf("`Need a judge for <work item>: <criteria in a line>`", StringComparison.Ordinal);
         var plan = d.IndexOf("**Only then continue.**", StringComparison.Ordinal);
         Assert.True(research > 0 && research < proposals && proposals < judge && judge < plan, "research, then proposals, then the judge, then the plan");
+        var step5 = d[d.IndexOf("5. **Plan worker.**", StringComparison.Ordinal)..d.IndexOf("6. **Review the plan.**", StringComparison.Ordinal)];
+        var askJudge = step5.IndexOf("Ask your controller for the Judge", StringComparison.Ordinal);
+        var writePlan = step5.IndexOf("`write: plan`", StringComparison.Ordinal);
+        Assert.True(askJudge >= 0 && askJudge < writePlan, "step 5 asks for the Judge before it starts the `write: plan` worker");
+        Assert.Contains("act on its verdict, and only then start a worker `write: plan`", step5, StringComparison.Ordinal);
         Assert.Contains("a judge is never reused", d, StringComparison.Ordinal);
         Assert.Contains("`Need an advisor for <question>`", d, StringComparison.Ordinal);
     }
