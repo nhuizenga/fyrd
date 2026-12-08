@@ -14,8 +14,8 @@ namespace Fyrd.Core.Hub;
 /// <para>
 /// The block also adds <see cref="RemoteToolsRule"/> to <c>permissions.allow</c> in the user's Claude Code settings
 /// (<c>~/.claude/settings.json</c>, or under <c>CLAUDE_CONFIG_DIR</c>), so a session calls the remote-session tools
-/// without a permission prompt. It merges the rule into the file with <c>python3</c>, else <c>node</c>, and keeps every
-/// other setting; a rule already there is kept as it is.
+/// without a permission prompt. It merges the rule into the file with <c>python3</c>, which every cloud environment has,
+/// and keeps every other setting; a rule already there is kept as it is.
 /// </para>
 /// <para>
 /// <see cref="Compose"/> makes the whole setup script from the owner's own script (kept in Fyrd's config) and the block,
@@ -73,17 +73,12 @@ public static class SessionSkillScript
         "  fyrd_settings=\"${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json\"",
         "  if command -v python3 >/dev/null 2>&1; then",
         $"    python3 -c '{PythonMerge}' \"$fyrd_settings\" '{RemoteToolsRule}'",
-        "  elif command -v node >/dev/null 2>&1; then",
-        $"    node -e '{NodeMerge}' \"$fyrd_settings\" '{RemoteToolsRule}'",
         "  else",
-        $"    echo 'fyrd: neither python3 nor node was found, so {RemoteToolsRule} is not allowed in Claude Code settings' >&2",
+        $"    echo 'fyrd: python3 was not found, so {RemoteToolsRule} is not allowed in Claude Code settings' >&2",
         "  fi",
         ") || true",
         End,
         ""]));
-
-    /// <summary>The message both merges print when they leave the settings file alone.</summary>
-    private const string CannotChange = "is not settings Fyrd can change, so";
 
     /// <summary>
     /// Merges the rule (argument 2) into <c>permissions.allow</c> of the settings file (argument 1), creating the file
@@ -108,22 +103,12 @@ public static class SessionSkillScript
         "  q[\"allow\"]=[]\n" +
         "a=q[\"allow\"] if isinstance(q,dict) else None\n" +
         "if not isinstance(a,list):\n" +
-        $"  sys.stderr.write(\"fyrd: \"+p+\" {CannotChange} \"+r+\" is not allowed\\n\")\n" +
+        "  sys.stderr.write(\"fyrd: \"+p+\" is not settings Fyrd can change, so \"+r+\" is not allowed\\n\")\n" +
         "elif r not in a:\n" +
         "  a.append(r)\n" +
         "  os.makedirs(os.path.dirname(p) or \".\",exist_ok=True)\n" +
         "  open(p+\".fyrd\",\"w\").write(json.dumps(s,indent=2)+\"\\n\")\n" +
         "  os.replace(p+\".fyrd\",p)\n";
-
-    /// <summary>The same merge as <see cref="PythonMerge"/>, for a machine with <c>node</c> but no <c>python3</c>.</summary>
-    private const string NodeMerge =
-        "const fs=require(\"fs\");const [p,r]=process.argv.slice(1);let s;" +
-        "try{const t=fs.existsSync(p)?fs.readFileSync(p,\"utf8\"):\"\";s=t.trim()?JSON.parse(t):{}}catch{s=null}" +
-        "const ok=(v)=>v!==null&&typeof v===\"object\"&&!Array.isArray(v);" +
-        "if(ok(s)&&s.permissions==null)s.permissions={};const q=ok(s)?s.permissions:null;" +
-        "if(ok(q)&&q.allow==null)q.allow=[];const a=ok(q)?q.allow:null;" +
-        $"if(!Array.isArray(a))console.error(\"fyrd: \"+p+\" {CannotChange} \"+r+\" is not allowed\");" +
-        "else if(!a.includes(r)){a.push(r);fs.mkdirSync(require(\"path\").dirname(p),{recursive:true});fs.writeFileSync(p+\".fyrd\",JSON.stringify(s,null,2)+\"\\n\");fs.renameSync(p+\".fyrd\",p)}";
 
     /// <summary>
     /// The whole setup script: the owner's own script with the block in it. The block goes right after a leading

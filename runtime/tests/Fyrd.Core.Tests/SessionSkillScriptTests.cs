@@ -85,12 +85,12 @@ public sealed class SessionSkillScriptTests : IDisposable
         (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator)
             .Select(d => Path.Combine(d, command)).FirstOrDefault(File.Exists);
 
-    /// <summary>A folder holding the fake <c>claude</c> and a link to only the given interpreter, to put alone on the PATH.</summary>
-    private string? OnlyInterpreter(string command)
+    /// <summary>A folder holding the fake <c>claude</c> and a link to <c>python3</c>, to put alone on the PATH; null without python3.</summary>
+    private string? OnlyPython()
     {
-        if (Find(command) is not { } real) return null;
+        if (Find("python3") is not { } real) return null;
         var bin = FakeClaude(0);
-        File.CreateSymbolicLink(Path.Combine(bin, command), real);
+        File.CreateSymbolicLink(Path.Combine(bin, "python3"), real);
         return bin;
     }
 
@@ -100,30 +100,28 @@ public sealed class SessionSkillScriptTests : IDisposable
         settings["permissions"]!["allow"]!.AsArray().Select(n => n!.GetValue<string>()).ToArray();
 
     [Fact]
-    public void Render_AllowsEveryRemoteSessionTool()
+    public void Render_AllowsEveryRemoteSessionTool_WithPython3Only()
     {
         Assert.Equal("mcp__claude-code-remote__*", SessionSkillScript.RemoteToolsRule);
-        Assert.Contains("'mcp__claude-code-remote__*'", SessionSkillScript.Render(), StringComparison.Ordinal);
+        var script = SessionSkillScript.Render();
+        Assert.Contains("'mcp__claude-code-remote__*'", script, StringComparison.Ordinal);
+        Assert.DoesNotContain("node", script, StringComparison.Ordinal);
     }
 
     /// <summary>With no settings file, the block makes one that allows the remote tools.</summary>
-    [Theory]
-    [InlineData("python3")]
-    [InlineData("node")]
-    public void TheBlock_CreatesTheSettings_WithTheRemoteToolsAllowed(string interpreter)
+    [Fact]
+    public void TheBlock_CreatesTheSettings_WithTheRemoteToolsAllowed()
     {
-        if (OperatingSystem.IsWindows() || OnlyInterpreter(interpreter) is not { } bin) return;
+        if (OperatingSystem.IsWindows() || OnlyPython() is not { } bin) return;
         Assert.Equal((0, "after 0\n"), Run("set -eu\n" + SessionSkillScript.Render() + "echo after $?\n", "/bin/sh", bin));
         Assert.Equal(["mcp__claude-code-remote__*"], Allow(Settings()));
     }
 
     /// <summary>The owner's own settings stay, the rule is added once, and running the block again adds nothing.</summary>
-    [Theory]
-    [InlineData("python3")]
-    [InlineData("node")]
-    public void TheBlock_AddsTheRuleToExistingSettings_Once(string interpreter)
+    [Fact]
+    public void TheBlock_AddsTheRuleToExistingSettings_Once()
     {
-        if (OperatingSystem.IsWindows() || OnlyInterpreter(interpreter) is not { } bin) return;
+        if (OperatingSystem.IsWindows() || OnlyPython() is not { } bin) return;
         Directory.CreateDirectory(Path.GetDirectoryName(SettingsFile)!);
         File.WriteAllText(SettingsFile, """{"model":"opus","permissions":{"allow":["Bash(ls:*)"],"deny":["WebFetch"]},"enabledPlugins":{"x@y":true}}""");
         var script = SessionSkillScript.Render() + SessionSkillScript.Render();
@@ -136,29 +134,22 @@ public sealed class SessionSkillScriptTests : IDisposable
         Assert.False(File.Exists(SettingsFile + ".fyrd"));
     }
 
-    private static readonly string[] Interpreters = ["python3", "node"];
-
-    private static TheoryData<string, string> Cross(params string[] contents)
-    {
-        var data = new TheoryData<string, string>();
-        foreach (var interpreter in Interpreters)
-            foreach (var content in contents) data.Add(interpreter, content);
-        return data;
-    }
-
-    public static TheoryData<string, string> BadSettings => Cross(
-        "[]", "[1]", "\"text\"", """{"permissions":{"allow":"Bash"}}""", """{"permissions":[]}""", """{"permissions":{"allow":{}}}""",
-        "not json", """{"env":{"ANTHROPIC_API_KEY":"sk-secret"}""");
-
     /// <summary>
     /// Settings Fyrd can't merge into are left as they are, with one line saying so that never echoes the file, and
-    /// the script goes on. Both interpreters behave the same for every case.
+    /// the script goes on.
     /// </summary>
     [Theory]
-    [MemberData(nameof(BadSettings))]
-    public void TheBlock_LeavesSettingsItCannotChangeAlone(string interpreter, string content)
+    [InlineData("[]")]
+    [InlineData("[1]")]
+    [InlineData("\"text\"")]
+    [InlineData("""{"permissions":{"allow":"Bash"}}""")]
+    [InlineData("""{"permissions":[]}""")]
+    [InlineData("""{"permissions":{"allow":{}}}""")]
+    [InlineData("not json")]
+    [InlineData("""{"env":{"ANTHROPIC_API_KEY":"sk-secret"}""")]
+    public void TheBlock_LeavesSettingsItCannotChangeAlone(string content)
     {
-        if (OperatingSystem.IsWindows() || OnlyInterpreter(interpreter) is not { } bin) return;
+        if (OperatingSystem.IsWindows() || OnlyPython() is not { } bin) return;
         Directory.CreateDirectory(Path.GetDirectoryName(SettingsFile)!);
         File.WriteAllText(SettingsFile, content);
         var (exit, output) = Run("set -eu\n" + SessionSkillScript.Render() + "echo after $?\n", "/bin/sh", bin);
@@ -167,24 +158,36 @@ public sealed class SessionSkillScriptTests : IDisposable
         Assert.Equal(content, File.ReadAllText(SettingsFile));
     }
 
-    /// <summary>An empty file, and a <c>permissions</c> or <c>allow</c> that is JSON null, count as empty: both interpreters add the rule.</summary>
-    public static TheoryData<string, string> EmptySettings => Cross("", " \n", "{}", """{"permissions":null}""", """{"permissions":{"allow":null}}""");
-
+    /// <summary>An empty file, and a <c>permissions</c> or <c>allow</c> that is JSON null, count as empty: the rule is added.</summary>
     [Theory]
-    [MemberData(nameof(EmptySettings))]
-    public void TheBlock_TreatsEmptySettingsAndNullAsEmpty(string interpreter, string content)
+    [InlineData("")]
+    [InlineData(" \n")]
+    [InlineData("{}")]
+    [InlineData("""{"permissions":null}""")]
+    [InlineData("""{"permissions":{"allow":null}}""")]
+    public void TheBlock_TreatsEmptySettingsAndNullAsEmpty(string content)
     {
-        if (OperatingSystem.IsWindows() || OnlyInterpreter(interpreter) is not { } bin) return;
+        if (OperatingSystem.IsWindows() || OnlyPython() is not { } bin) return;
         Directory.CreateDirectory(Path.GetDirectoryName(SettingsFile)!);
         File.WriteAllText(SettingsFile, content);
         Assert.Equal((0, "after 0\n"), Run("set -eu\n" + SessionSkillScript.Render() + "echo after $?\n", "/bin/sh", bin));
         Assert.Equal(["mcp__claude-code-remote__*"], Allow(Settings()));
     }
 
+    /// <summary>Without python3 the block says so in one line, allows nothing, and the script goes on.</summary>
+    [Fact]
+    public void WithoutPython3_TheBlockSaysSo_AndTheScriptGoesOn()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        var (exit, output) = Run("set -eu\n" + SessionSkillScript.Render() + "echo after $?\n", "/bin/sh", FakeClaude(0));
+        Assert.Equal((0, "after 0\nfyrd: python3 was not found, so mcp__claude-code-remote__* is not allowed in Claude Code settings\n"), (exit, output));
+        Assert.False(File.Exists(SettingsFile));
+    }
+
     [Fact]
     public void TheBlock_WritesUnderClaudeConfigDir_WhenItIsSet()
     {
-        if (OperatingSystem.IsWindows() || OnlyInterpreter("python3") is not { } bin) return;
+        if (OperatingSystem.IsWindows() || OnlyPython() is not { } bin) return;
         var dir = Path.Combine(_dir, "config");
         Assert.Equal(0, Run($"CLAUDE_CONFIG_DIR='{dir}'\nexport CLAUDE_CONFIG_DIR\n" + SessionSkillScript.Render(), "/bin/sh", bin).Exit);
         Assert.True(File.Exists(Path.Combine(dir, "settings.json")));
