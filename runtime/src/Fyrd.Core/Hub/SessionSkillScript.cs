@@ -85,7 +85,8 @@ public static class SessionSkillScript
     /// when there is none. A missing, empty or white-space file counts as <c>{}</c>, and a <c>permissions</c> or
     /// <c>allow</c> that is missing or JSON <c>null</c> counts as empty. A file that can't be read or isn't JSON, isn't a
     /// JSON object, or whose <c>permissions</c> or <c>allow</c> has another type, is left alone with one line on stderr
-    /// (never the file's text). No single quote: the block passes it to <c>python3 -c '…'</c>. Top-level lines only,
+    /// (never the file's text). When the file can't be written, it says so in one line and removes a partial
+    /// <c>settings.json.fyrd</c>, best effort. No single quote: the block passes it to <c>python3 -c '…'</c>. Top-level lines only,
     /// so the block's own indent can't reach it.
     /// </summary>
     private const string PythonMerge =
@@ -106,9 +107,17 @@ public static class SessionSkillScript
         "  sys.stderr.write(\"fyrd: \"+p+\" is not settings Fyrd can change, so \"+r+\" is not allowed\\n\")\n" +
         "elif r not in a:\n" +
         "  a.append(r)\n" +
-        "  os.makedirs(os.path.dirname(p) or \".\",exist_ok=True)\n" +
-        "  open(p+\".fyrd\",\"w\").write(json.dumps(s,indent=2)+\"\\n\")\n" +
-        "  os.replace(p+\".fyrd\",p)\n";
+        "  try:\n" +
+        "    os.makedirs(os.path.dirname(p) or \".\",exist_ok=True)\n" +
+        "    with open(p+\".fyrd\",\"w\") as f:\n" +
+        "      f.write(json.dumps(s,indent=2)+\"\\n\")\n" +
+        "    os.replace(p+\".fyrd\",p)\n" +
+        "  except OSError:\n" +
+        "    sys.stderr.write(\"fyrd: could not write \"+p+\", so \"+r+\" is not allowed\\n\")\n" +
+        "    try:\n" +
+        "      os.path.isfile(p+\".fyrd\") and os.remove(p+\".fyrd\")\n" +
+        "    except OSError:\n" +
+        "      pass\n";
 
     /// <summary>
     /// The whole setup script: the owner's own script with the block in it. The block goes right after a leading

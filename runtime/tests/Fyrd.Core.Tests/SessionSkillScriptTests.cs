@@ -174,6 +174,42 @@ public sealed class SessionSkillScriptTests : IDisposable
         Assert.Equal(["mcp__claude-code-remote__*"], Allow(Settings()));
     }
 
+    /// <summary>A settings file that can't be read (here a directory, which fails even as root) is left alone with the one line.</summary>
+    [Fact]
+    public void TheBlock_LeavesSettingsItCannotReadAlone()
+    {
+        if (OperatingSystem.IsWindows() || OnlyPython() is not { } bin) return;
+        Directory.CreateDirectory(SettingsFile);
+        var (exit, output) = Run("set -eu\n" + SessionSkillScript.Render() + "echo after $?\n", "/bin/sh", bin);
+        Assert.Equal((0, $"after 0\nfyrd: {SettingsFile} is not settings Fyrd can change, so mcp__claude-code-remote__* is not allowed\n"), (exit, output));
+        Assert.True(Directory.Exists(SettingsFile));
+    }
+
+    /// <summary>Settings that can't be written (the config dir is a file) get one line, not a traceback, and the script goes on.</summary>
+    [Fact]
+    public void TheBlock_SaysSo_WhenTheSettingsCannotBeWritten()
+    {
+        if (OperatingSystem.IsWindows() || OnlyPython() is not { } bin) return;
+        var dir = Path.Combine(_dir, "config");
+        File.WriteAllText(dir, "a file, not a folder");
+        var (exit, output) = Run($"CLAUDE_CONFIG_DIR='{dir}'\nexport CLAUDE_CONFIG_DIR\nset -eu\n" + SessionSkillScript.Render() + "echo after $?\n", "/bin/sh", bin);
+        Assert.Equal((0, $"after 0\nfyrd: could not write {dir}/settings.json, so mcp__claude-code-remote__* is not allowed\n"), (exit, output));
+        Assert.Equal("a file, not a folder", File.ReadAllText(dir));
+    }
+
+    /// <summary>When the temporary file can't be written (it is a directory), the settings stay as they were.</summary>
+    [Fact]
+    public void TheBlock_LeavesTheSettingsAsTheyWere_WhenTheTemporaryFileCannotBeWritten()
+    {
+        if (OperatingSystem.IsWindows() || OnlyPython() is not { } bin) return;
+        Directory.CreateDirectory(Path.GetDirectoryName(SettingsFile)!);
+        File.WriteAllText(SettingsFile, """{"model":"opus"}""");
+        Directory.CreateDirectory(SettingsFile + ".fyrd");
+        var (exit, output) = Run("set -eu\n" + SessionSkillScript.Render() + "echo after $?\n", "/bin/sh", bin);
+        Assert.Equal((0, $"after 0\nfyrd: could not write {SettingsFile}, so mcp__claude-code-remote__* is not allowed\n"), (exit, output));
+        Assert.Equal("""{"model":"opus"}""", File.ReadAllText(SettingsFile));
+    }
+
     /// <summary>Without python3 the block says so in one line, allows nothing, and the script goes on.</summary>
     [Fact]
     public void WithoutPython3_TheBlockSaysSo_AndTheScriptGoesOn()
