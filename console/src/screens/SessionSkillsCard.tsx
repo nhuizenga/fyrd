@@ -107,7 +107,12 @@ function SetupScript({ setup, onChange, setError }: { setup: SessionSkillSetup; 
         style={{ fontFamily: "ui-monospace, SFMono-Regular, Consolas, monospace" }}
       />
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-        <Button appearance="secondary" disabled={busy || !ownChanged} onClick={() => run(() => api.saveSessionSkillCustomScript(own))}>Save your script</Button>
+        <Button appearance="secondary" disabled={busy || !ownChanged} onClick={() => run(async () => {
+          // The server keeps the text normalised, which can equal what it had: take its text either way.
+          const saved = await api.saveSessionSkillCustomScript(own);
+          setOwn(saved.custom ?? "");
+          return saved;
+        })}>Save your script</Button>
         {ownChanged && <Text size="small" subdued>Not saved: the script below doesn&apos;t hold this change yet.</Text>}
       </div>
       <Text size="small" subdued>

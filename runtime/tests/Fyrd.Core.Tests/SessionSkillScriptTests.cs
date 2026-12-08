@@ -136,14 +136,26 @@ public sealed class SessionSkillScriptTests : IDisposable
         Assert.False(File.Exists(SettingsFile + ".fyrd"));
     }
 
-    /// <summary>Settings Fyrd can't merge into are left as they are, and the script goes on.</summary>
+    private static readonly string[] Interpreters = ["python3", "node"];
+
+    private static TheoryData<string, string> Cross(params string[] contents)
+    {
+        var data = new TheoryData<string, string>();
+        foreach (var interpreter in Interpreters)
+            foreach (var content in contents) data.Add(interpreter, content);
+        return data;
+    }
+
+    public static TheoryData<string, string> BadSettings => Cross(
+        "[]", "[1]", "\"text\"", """{"permissions":{"allow":"Bash"}}""", """{"permissions":[]}""", """{"permissions":{"allow":{}}}""",
+        "not json", """{"env":{"ANTHROPIC_API_KEY":"sk-secret"}""");
+
+    /// <summary>
+    /// Settings Fyrd can't merge into are left as they are, with one line saying so that never echoes the file, and
+    /// the script goes on. Both interpreters behave the same for every case.
+    /// </summary>
     [Theory]
-    [InlineData("python3", "[]")]
-    [InlineData("node", "[]")]
-    [InlineData("python3", """{"permissions":{"allow":"Bash"}}""")]
-    [InlineData("node", """{"permissions":[]}""")]
-    [InlineData("python3", "not json")]
-    [InlineData("node", "not json")]
+    [MemberData(nameof(BadSettings))]
     public void TheBlock_LeavesSettingsItCannotChangeAlone(string interpreter, string content)
     {
         if (OperatingSystem.IsWindows() || OnlyInterpreter(interpreter) is not { } bin) return;
@@ -151,8 +163,22 @@ public sealed class SessionSkillScriptTests : IDisposable
         File.WriteAllText(SettingsFile, content);
         var (exit, output) = Run("set -eu\n" + SessionSkillScript.Render() + "echo after $?\n", "/bin/sh", bin);
         Assert.Equal(0, exit);
-        Assert.StartsWith("after 0\n", output, StringComparison.Ordinal);
+        Assert.Equal($"after 0\nfyrd: {SettingsFile} is not settings Fyrd can change, so mcp__claude-code-remote__* is not allowed\n", output);
         Assert.Equal(content, File.ReadAllText(SettingsFile));
+    }
+
+    /// <summary>An empty file, and a <c>permissions</c> or <c>allow</c> that is JSON null, count as empty: both interpreters add the rule.</summary>
+    public static TheoryData<string, string> EmptySettings => Cross("", " \n", "{}", """{"permissions":null}""", """{"permissions":{"allow":null}}""");
+
+    [Theory]
+    [MemberData(nameof(EmptySettings))]
+    public void TheBlock_TreatsEmptySettingsAndNullAsEmpty(string interpreter, string content)
+    {
+        if (OperatingSystem.IsWindows() || OnlyInterpreter(interpreter) is not { } bin) return;
+        Directory.CreateDirectory(Path.GetDirectoryName(SettingsFile)!);
+        File.WriteAllText(SettingsFile, content);
+        Assert.Equal((0, "after 0\n"), Run("set -eu\n" + SessionSkillScript.Render() + "echo after $?\n", "/bin/sh", bin));
+        Assert.Equal(["mcp__claude-code-remote__*"], Allow(Settings()));
     }
 
     [Fact]

@@ -82,31 +82,47 @@ public static class SessionSkillScript
         End,
         ""]));
 
+    /// <summary>The message both merges print when they leave the settings file alone.</summary>
+    private const string CannotChange = "is not settings Fyrd can change, so";
+
     /// <summary>
     /// Merges the rule (argument 2) into <c>permissions.allow</c> of the settings file (argument 1), creating the file
-    /// when there is none. A file that isn't a JSON object, or whose <c>permissions</c> or <c>allow</c> has another type,
-    /// is left alone with a message on stderr. One line, with no single quote: the block passes it to <c>python3 -c '…'</c>.
+    /// when there is none. A missing, empty or white-space file counts as <c>{}</c>, and a <c>permissions</c> or
+    /// <c>allow</c> that is missing or JSON <c>null</c> counts as empty. A file that can't be read or isn't JSON, isn't a
+    /// JSON object, or whose <c>permissions</c> or <c>allow</c> has another type, is left alone with one line on stderr
+    /// (never the file's text). No single quote: the block passes it to <c>python3 -c '…'</c>. Top-level lines only,
+    /// so the block's own indent can't reach it.
     /// </summary>
     private const string PythonMerge =
-        "import json,os,sys; p,r=sys.argv[1],sys.argv[2]; " +
-        "s=json.load(open(p)) if os.path.exists(p) else {}; " +
-        "q=s.setdefault(\"permissions\",{}) if isinstance(s,dict) else None; " +
-        "a=q.setdefault(\"allow\",[]) if isinstance(q,dict) else None; " +
-        "bad=not isinstance(a,list); " +
-        "bad and sys.stderr.write(\"fyrd: \"+p+\" is not settings Fyrd can change, so \"+r+\" is not allowed\\n\"); " +
-        "add=not bad and r not in a; " +
-        "add and a.append(r); " +
-        "add and os.makedirs(os.path.dirname(p) or \".\",exist_ok=True); " +
-        "add and open(p+\".fyrd\",\"w\").write(json.dumps(s,indent=2)+\"\\n\"); " +
-        "add and os.replace(p+\".fyrd\",p)";
+        "\nimport json,os,sys\n" +
+        "p,r=sys.argv[1],sys.argv[2]\n" +
+        "try:\n" +
+        "  t=open(p).read() if os.path.exists(p) else \"\"\n" +
+        "  s=json.loads(t) if t.strip() else {}\n" +
+        "except (ValueError,OSError):\n" +
+        "  s=None\n" +
+        "if isinstance(s,dict) and s.get(\"permissions\") is None:\n" +
+        "  s[\"permissions\"]={}\n" +
+        "q=s[\"permissions\"] if isinstance(s,dict) else None\n" +
+        "if isinstance(q,dict) and q.get(\"allow\") is None:\n" +
+        "  q[\"allow\"]=[]\n" +
+        "a=q[\"allow\"] if isinstance(q,dict) else None\n" +
+        "if not isinstance(a,list):\n" +
+        $"  sys.stderr.write(\"fyrd: \"+p+\" {CannotChange} \"+r+\" is not allowed\\n\")\n" +
+        "elif r not in a:\n" +
+        "  a.append(r)\n" +
+        "  os.makedirs(os.path.dirname(p) or \".\",exist_ok=True)\n" +
+        "  open(p+\".fyrd\",\"w\").write(json.dumps(s,indent=2)+\"\\n\")\n" +
+        "  os.replace(p+\".fyrd\",p)\n";
 
     /// <summary>The same merge as <see cref="PythonMerge"/>, for a machine with <c>node</c> but no <c>python3</c>.</summary>
     private const string NodeMerge =
-        "const fs=require(\"fs\");const [p,r]=process.argv.slice(1);" +
-        "const s=fs.existsSync(p)?JSON.parse(fs.readFileSync(p,\"utf8\")):{};" +
+        "const fs=require(\"fs\");const [p,r]=process.argv.slice(1);let s;" +
+        "try{const t=fs.existsSync(p)?fs.readFileSync(p,\"utf8\"):\"\";s=t.trim()?JSON.parse(t):{}}catch{s=null}" +
         "const ok=(v)=>v!==null&&typeof v===\"object\"&&!Array.isArray(v);" +
-        "const q=ok(s)?(s.permissions??={}):null;const a=ok(q)?(q.allow??=[]):null;" +
-        "if(!Array.isArray(a))console.error(\"fyrd: \"+p+\" is not settings Fyrd can change, so \"+r+\" is not allowed\");" +
+        "if(ok(s)&&s.permissions==null)s.permissions={};const q=ok(s)?s.permissions:null;" +
+        "if(ok(q)&&q.allow==null)q.allow=[];const a=ok(q)?q.allow:null;" +
+        $"if(!Array.isArray(a))console.error(\"fyrd: \"+p+\" {CannotChange} \"+r+\" is not allowed\");" +
         "else if(!a.includes(r)){a.push(r);fs.mkdirSync(require(\"path\").dirname(p),{recursive:true});fs.writeFileSync(p+\".fyrd\",JSON.stringify(s,null,2)+\"\\n\");fs.renameSync(p+\".fyrd\",p)}";
 
     /// <summary>

@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { vi } from "vitest";
 import * as api from "../api";
@@ -70,6 +70,19 @@ it("keeps the owner's own setup script, and shows the whole script made from it"
   expect(screen.queryByText(/Not saved/)).not.toBeInTheDocument();
   await user.click(screen.getByRole("button", { name: "Copy script" }));
   expect(writeText).toHaveBeenCalledWith(FULL);
+});
+
+it("a save the server keeps as the text it already had still clears Not saved", async () => {
+  // Pasting a script that holds only a Fyrd block: the server takes the block out, and there is nothing left.
+  vi.mocked(api.saveSessionSkillCustomScript).mockResolvedValue(setup({ custom: "" }));
+  await renderCard();
+  const own = screen.getByLabelText("Your setup script");
+  await userEvent.type(own, "# >>> fyrd plugin >>>");
+  await userEvent.click(screen.getByRole("button", { name: "Save your script" }));
+  expect(api.saveSessionSkillCustomScript).toHaveBeenCalledWith("# >>> fyrd plugin >>>");
+  await waitFor(() => expect(own).toHaveValue(""));
+  expect(screen.getByRole("button", { name: "Save your script" })).toBeDisabled();
+  expect(screen.queryByText(/Not saved/)).not.toBeInTheDocument();
 });
 
 it("a refused save of the owner's script shows the error and keeps the edit", async () => {
