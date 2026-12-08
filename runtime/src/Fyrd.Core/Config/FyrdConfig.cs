@@ -8,7 +8,9 @@ public sealed partial record FyrdConfig(
     decimal SessionDailyLimitUsd = FyrdConfig.DefaultSessionDailyLimitUsd,
     decimal FyrdDailyLimitUsd = FyrdConfig.DefaultFyrdDailyLimitUsd,
     string? TimeZone = null,
-    bool SessionSkillsPlugin = false)
+    bool SessionSkillsPlugin = false,
+    // The owner's own environment setup script, without the Fyrd block: the console shows it with the block in it.
+    string? SetupScript = null)
 {
     public const decimal MinDailyLimitUsd = 1, MaxDailyLimitUsd = 10_000;
     public const decimal DefaultSessionDailyLimitUsd = 50, DefaultFyrdDailyLimitUsd = 500;

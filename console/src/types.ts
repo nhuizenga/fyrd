@@ -254,8 +254,12 @@ export interface SessionSkillSetup {
   inlineSkills?: string[];
   /** Defaults the owner deleted; resetting one by name brings it back. */
   missingDefaults?: string[];
-  /** The block to paste into the environment's setup script. It is the same for any skills. */
+  /** The whole setup script to paste into the environment: the owner's own script (`custom`) with the Fyrd block in it. */
   script: string;
+  /** The Fyrd block alone. It is the same for any skills, and changes with each release. */
+  block: string;
+  /** The owner's own setup script as Fyrd keeps it, without any Fyrd block; "" when there is none. */
+  custom: string;
   /** The GitHub repository the block installs the plugin from, as owner/repo. */
   repository: string;
 }

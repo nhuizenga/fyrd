@@ -315,6 +315,43 @@ public class SessionSkillApiTests
         Assert.Equal("env_two", state.GetProperty("environmentId").GetString());
     }
 
+    /// <summary>
+    /// The owner's own setup script is kept, without any Fyrd block pasted with it, and the script the console shows is
+    /// the whole one: the current block, then the owner's. Settings saved from the console never change it.
+    /// </summary>
+    [Fact]
+    public async Task CustomScript_IsKept_AndTheScriptIsTheWholeSetupScript()
+    {
+        using var f = new FyrdFactory();
+        var c = f.CreateClient();
+        var block = SessionSkillScript.Render(ServerVersion.Current);
+        var state = await Script(c);
+        Assert.Equal("", state.GetProperty("custom").GetString());
+        Assert.Equal(block, state.GetProperty("block").GetString());
+        Assert.Equal(block, state.GetProperty("script").GetString());
+
+        var pasted = "#!/bin/bash\r\n" + SessionSkillScript.Render("0.0.1") + "apt-get install -y jq\r\n";
+        var saved = await c.PutAsJsonAsync("/api/hub/session-skills/setup-script/custom", new { text = pasted });
+        Assert.Equal(HttpStatusCode.OK, saved.StatusCode);
+        state = await ReadJson(saved);
+        Assert.Equal("#!/bin/bash\napt-get install -y jq\n", state.GetProperty("custom").GetString());
+        Assert.Equal("#!/bin/bash\n" + block + "apt-get install -y jq\n", state.GetProperty("script").GetString());
+        Assert.Equal("#!/bin/bash\napt-get install -y jq\n", f.Services.GetRequiredService<ConfigStore>().Load().SetupScript);
+
+        // The console's settings save sends the config without it, or with another value: the stored script stays.
+        await c.PutAsJsonAsync("/api/config", new { environmentId = "env_one", sessionCap = 7, setupScript = "rm -rf /" });
+        Assert.Equal("#!/bin/bash\napt-get install -y jq\n", (await Script(c)).GetProperty("custom").GetString());
+
+        var tooLong = await c.PutAsJsonAsync("/api/hub/session-skills/setup-script/custom", new { text = new string('x', SessionSkillScript.MaxCustomLength + 1) });
+        Assert.Equal(HttpStatusCode.BadRequest, tooLong.StatusCode);
+        Assert.Equal("#!/bin/bash\napt-get install -y jq\n", (await Script(c)).GetProperty("custom").GetString());
+
+        state = await ReadJson(await c.PutAsJsonAsync("/api/hub/session-skills/setup-script/custom", new { text = "" }));
+        Assert.Equal("", state.GetProperty("custom").GetString());
+        Assert.Equal(block, state.GetProperty("script").GetString());
+        Assert.Null(f.Services.GetRequiredService<ConfigStore>().Load().SetupScript);
+    }
+
     [Fact]
     public async Task Prompt_OfAnUnknownPersona_404()
     {

@@ -30,6 +30,8 @@ internal static class ConfigEndpoints
                 // Only the session-skill endpoints record a confirmed plugin setup script. It was confirmed for one environment,
                 // so a change of environment drops it: sessions there get the skills' text until the script is pasted again.
                 SessionSkillsPlugin = string.Equals(body.EnvironmentId, stored.EnvironmentId, StringComparison.Ordinal) && stored.SessionSkillsPlugin,
+                // Only the session-skill endpoints change the owner's setup script.
+                SetupScript = stored.SetupScript,
             }));
         }));
 

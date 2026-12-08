@@ -14,7 +14,7 @@ const skills: SessionSkill[] = [
 const SCRIPT = "# >>> fyrd plugin >>>\nSCRIPT\n# <<< fyrd plugin <<<\n";
 const setup = (o: Partial<SessionSkillSetup> = {}): SessionSkillSetup => ({
   mode: "inline", confirmed: false, environmentId: "env_abc", skills: skills.map((s) => s.name),
-  pluginSkills: skills.map((s) => `fyrd:${s.name}`), inlineSkills: [], script: SCRIPT, repository: "nhuizenga/fyrd", ...o,
+  pluginSkills: skills.map((s) => `fyrd:${s.name}`), inlineSkills: [], script: SCRIPT, block: SCRIPT, custom: "", repository: "nhuizenga/fyrd", ...o,
 });
 const installed = (o: Partial<SessionSkillSetup> = {}) => setup({ mode: "installed", confirmed: true, ...o });
 
@@ -43,13 +43,43 @@ it("lists the skills and shows inline mode with the plugin script for the config
   expect(status).toHaveTextContent("Sessions get the whole text of every skill in their instructions. To load the defaults on demand from the fyrd plugin instead, paste the setup script and confirm.");
   expect(screen.getByLabelText("Setup script")).toHaveValue(SCRIPT);
   expect(screen.getByLabelText("Setup script")).toHaveAttribute("readonly");
-  expect(screen.getByText(/setup script of environment env_abc at claude\.ai\/code/)).toBeInTheDocument();
-  expect(screen.getByText(/It installs the fyrd plugin from github\.com\/nhuizenga\/fyrd for sessions created afterwards\./)).toBeInTheDocument();
-  // The owner learns how to replace a block from before the plugin.
-  expect(screen.getByText(/If the script has an older Fyrd block/)).toHaveTextContent("# >>> fyrd plugin >>> to # <<< fyrd plugin <<<, or from before the plugin # >>> fyrd session skills to # <<< fyrd session skills <<<), replace it with this one.");
-  expect(screen.getByText(/The block doesn't change when you edit skills here/)).toHaveTextContent("it changes with each release (its # fyrd <version> line): after an update, copy it again and replace the old block, so the environment builds a new snapshot.");
-  expect(screen.getByText("Confirm only after you saved the environment with the block in its setup script.")).toBeInTheDocument();
+  const where = screen.getByText(/Paste this whole script into the setup script of environment env_abc at claude\.ai\/code, replacing everything there\./);
+  expect(where).toHaveTextContent("It installs the fyrd plugin from github.com/nhuizenga/fyrd for sessions created afterwards, allows the mcp__claude-code-remote__* tools in Claude Code's user settings, and then runs your setup script.");
+  expect(where).toHaveTextContent("it changes with each release (its # fyrd <version> line): after an update, copy the script again and replace the environment's, so the environment builds a new snapshot.");
+  expect(screen.getByLabelText("Your setup script")).toHaveValue("");
+  expect(screen.getByRole("button", { name: "Save your script" })).toBeDisabled();
+  expect(screen.getByText("Confirm only after you saved the environment with this script as its setup script.")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Stop using the script" })).not.toBeInTheDocument();
+});
+
+it("keeps the owner's own setup script, and shows the whole script made from it", async () => {
+  const FULL = SCRIPT + "apt-get install -y jq\n";
+  vi.mocked(api.saveSessionSkillCustomScript).mockResolvedValue(setup({ custom: "apt-get install -y jq\n", script: FULL }));
+  const user = userEvent.setup();
+  const writeText = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  await renderCard();
+  const own = screen.getByLabelText("Your setup script");
+  await user.type(own, "apt-get install -y jq");
+  expect(screen.getByText("Not saved: the script below doesn't hold this change yet.")).toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Save your script" }));
+  expect(api.saveSessionSkillCustomScript).toHaveBeenCalledWith("apt-get install -y jq");
+  expect(await screen.findByLabelText("Setup script")).toHaveValue(FULL);
+  // The field takes the text as the server keeps it.
+  expect(own).toHaveValue("apt-get install -y jq\n");
+  expect(screen.getByRole("button", { name: "Save your script" })).toBeDisabled();
+  expect(screen.queryByText(/Not saved/)).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Copy script" }));
+  expect(writeText).toHaveBeenCalledWith(FULL);
+});
+
+it("a refused save of the owner's script shows the error and keeps the edit", async () => {
+  vi.mocked(api.saveSessionSkillCustomScript).mockRejectedValue(new Error("Your setup script is longer than 65536 characters."));
+  await renderCard();
+  await userEvent.type(screen.getByLabelText("Your setup script"), "echo hi");
+  await userEvent.click(screen.getByRole("button", { name: "Save your script" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Your setup script is longer than 65536 characters.");
+  expect(screen.getByLabelText("Your setup script")).toHaveValue("echo hi");
+  expect(screen.getByLabelText("Setup script")).toHaveValue(SCRIPT);
 });
 
 it("says where to paste when no environment is set", async () => {
