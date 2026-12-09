@@ -347,6 +347,34 @@ test.describe("Inbox", () => {
   });
 });
 
+test.describe("Inbox action row", () => {
+  const notification = { id: "session_b2:1", sessionId: "session_b2", sessionTitle: "builder-docs", headline: "Which docs format?", text: "Still open.", at: new Date().toISOString() };
+  for (const width of [360, 600, 1440]) {
+    test(`notification card actions fit the card at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await mockApi(page, { notifications: [notification] });
+      await page.goto("/#/inbox");
+      const card = page.getByRole("region", { name: /builder-docs/ });
+      const open = card.getByRole("button", { name: "Open session" });
+      await expect(open).toBeVisible();
+      const cardBox = await box(card);
+      const names = ["Dismiss", "Open session", "Send"];
+      const heights = new Set<number>();
+      for (const name of names) {
+        const b = await box(card.getByRole("button", { name, exact: true }));
+        expect(b.x).toBeGreaterThanOrEqual(cardBox.x);
+        expect(b.x + b.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 0.5);
+        heights.add(Math.round(b.height));
+      }
+      expect(heights.size).toBe(1);
+      expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      const xs = await Promise.all(names.map(async (n) => (await box(card.getByRole("button", { name: n, exact: true }))).x));
+      if (width === 1440) expect(xs[0]).toBeLessThan(xs[1]);
+      expect(xs[1]).toBeLessThan(xs[2] + 1);
+    });
+  }
+});
+
 test.describe("Settings and shell", () => {
   test.beforeEach(async ({ page }) => {
     await mockApi(page);
