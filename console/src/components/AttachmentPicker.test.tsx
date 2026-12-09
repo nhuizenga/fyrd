@@ -130,46 +130,41 @@ describe("Composer attachments", () => {
   });
 });
 
-describe("Other answer attachments", () => {
+describe("Question answer attachments", () => {
   const renderQ = (q = question({ options: ["Apple", "Banana"] })) => {
     vi.mocked(api.answerQuestion).mockResolvedValue(undefined);
     render(<QuestionGroup group={[q]} onChanged={vi.fn()} />);
   };
 
-  it("offers attach only under Other, and sends the ids with the typed answer", async () => {
+  it("offers attach in the answer box, and sends the ids with the typed answer", async () => {
     renderQ();
-    expect(screen.queryByLabelText("Add files")).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: "Other" }));
     await userEvent.type(screen.getByLabelText("Your answer"), "See the file");
     await attach(file());
     await screen.findByText("notes.txt");
-    await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(api.answerQuestion).toHaveBeenCalledWith("s1:r1:0", { text: "See the file", fileIds: ["file_1"] });
   });
 
   it("allows an answer that is only files", async () => {
     renderQ();
-    await userEvent.click(screen.getByRole("button", { name: "Other" }));
-    expect(screen.getByRole("button", { name: "Send answer" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
     await attach(file());
-    await waitFor(() => expect(screen.getByRole("button", { name: "Send answer" })).toBeEnabled());
-    await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Send" })).toBeEnabled());
+    await userEvent.click(screen.getByRole("button", { name: "Send" }));
     expect(api.answerQuestion).toHaveBeenCalledWith("s1:r1:0", { text: "", fileIds: ["file_1"] });
   });
 
   it("an option answer never carries files", async () => {
     renderQ();
-    await userEvent.click(screen.getByRole("button", { name: "Other" }));
     await attach(file());
     await screen.findByText("notes.txt");
     await userEvent.click(screen.getByRole("button", { name: "Banana" }));
     expect(api.answerQuestion).toHaveBeenCalledWith("s1:r1:0", { choice: "Banana" });
   });
 
-  it("multi-select Other sends the picks, the text and the files together", async () => {
+  it("multi-select sends the picks, the text and the files together", async () => {
     renderQ(question({ multiSelect: true, options: ["A", "B"] }));
     await userEvent.click(screen.getByLabelText("A"));
-    await userEvent.click(screen.getByLabelText("Other"));
     await userEvent.type(screen.getByLabelText("Your answer"), "more");
     await attach(file());
     await screen.findByText("notes.txt");

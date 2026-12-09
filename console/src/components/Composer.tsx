@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button, Icon, Textarea } from "@servicetitan/anvil2";
 import EnterIcon from "@servicetitan/anvil2/assets/icons/material/round/keyboard_return.svg?react";
 import ShiftIcon from "@servicetitan/anvil2/assets/icons/material/round/arrow_upward.svg?react";
@@ -25,10 +25,11 @@ export const writeStored = (key: string, value: string) => {
  *
  * Files can be attached with the button, by dropping them on the box or by pasting; they upload at once and go with
  * the message as `fileIds` (the text may then be empty). Attachments belong to this mount and are not kept in storage.
+ * `actions` puts more buttons in Send's row, to its left.
  * With `allowAttachments` false (a new controller's launch can't carry files) there is no button, and dropped or
  * pasted files are swallowed (not opened by the browser) and ignored.
  */
-function Composer({ sessionId, sending, blocked, hint, height, onSend, label = "Message this session", allowAttachments = true }: {
+function Composer({ sessionId, sending, blocked, hint, height, onSend, label = "Message this session", allowAttachments = true, actions, canSendEmpty = false }: {
   sessionId: string;
   sending: boolean;
   blocked: string | null;
@@ -37,6 +38,10 @@ function Composer({ sessionId, sending, blocked, hint, height, onSend, label = "
   onSend: (text: string, fileIds: string[], fileNames: string[]) => Promise<boolean>;
   label?: string;
   allowAttachments?: boolean;
+  /** Extra buttons shown in the action row, immediately left of Send. */
+  actions?: ReactNode;
+  /** Lets Send go with an empty box and no files (the caller has another reason to send, e.g. ticked options). */
+  canSendEmpty?: boolean;
 }) {
   const [draft, setDraftState] = useState(() => readStored(DRAFT_KEY(sessionId)) ?? "");
   const setDraft = (value: string) => {
@@ -44,7 +49,7 @@ function Composer({ sessionId, sending, blocked, hint, height, onSend, label = "
     writeStored(DRAFT_KEY(sessionId), value);
   };
   const att = useAttachments();
-  const canSend = !sending && !blocked && !att.uploading && (draft.trim() !== "" || att.ids.length > 0);
+  const canSend = !sending && !blocked && !att.uploading && (canSendEmpty || draft.trim() !== "" || att.ids.length > 0);
 
   const [failed, setFailed] = useState(false);
   const boxRef = useRef<HTMLTextAreaElement>(null);
@@ -112,7 +117,10 @@ function Composer({ sessionId, sending, blocked, hint, height, onSend, label = "
             <span className="composer-hint-label">New line</span>
           </span>
         </span>
-        <Button appearance="primary" disabled={!canSend} aria-describedby={blocked ? "budget-block" : undefined} onClick={() => void send()}>Send</Button>
+        <span className="composer-buttons">
+          {actions}
+          <Button appearance="primary" disabled={!canSend} aria-describedby={blocked ? "budget-block" : undefined} onClick={() => void send()}>Send</Button>
+        </span>
       </div>
     </div>
   );

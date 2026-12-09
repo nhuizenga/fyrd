@@ -174,16 +174,14 @@ test.describe("Sessions", () => {
     await expect(pane.getByText("63% of $75.00 limit today")).toBeVisible();
   });
 
-  test("a pending question is answerable in the thread; Other reveals the text box", async ({ page }) => {
+  test("a pending question is answerable in the thread; free text goes through the composer", async ({ page }) => {
     const { sent } = await mockApi(page, { transcripts: { session_b2: docsTranscript() }, questions: [QUESTION] });
     await page.goto("/#/sessions/session_b2");
     const card = page.getByRole("region", { name: "Question waiting for you" });
     await expect(card.getByRole("button", { name: "Markdown" })).toBeVisible();
     await expect(card.getByText("Plain text that renders anywhere")).toBeVisible();
-    await expect(card.getByLabel("Your answer")).toHaveCount(0);
-    await card.getByRole("button", { name: "Other" }).click();
     await card.getByLabel("Your answer").fill("reStructuredText");
-    await card.getByRole("button", { name: "Send answer" }).click();
+    await card.getByRole("button", { name: "Send" }).click();
     await expect.poll(() => sent).toContainEqual({ url: "/api/hub/questions/session_b2%3Areq1%3A0/answer", body: { text: "reStructuredText" } });
   });
 
@@ -341,7 +339,6 @@ test.describe("Inbox", () => {
     expect((await box(log)).y).toBeLessThan((await box(answer)).y);
     const collapsed = (await box(log)).height;
     expect(collapsed).toBeLessThan(140);
-    await expect(page.getByLabel("Your answer")).toHaveCount(0);
 
     await page.getByRole("button", { name: "Show whole conversation" }).click();
     await expect(log.getByText("Write the docs.")).toBeVisible();
