@@ -8,7 +8,10 @@ import InboxScreen from "./InboxScreen";
 
 vi.mock("../api");
 
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.resetAllMocks();
+  window.location.hash = "";
+});
 
 const renderInbox = (qs = [question({ options: ["Apple", "Banana"] })]) => {
   const onChanged = vi.fn();
@@ -68,7 +71,9 @@ it("multi-select adds free text to the chosen labels", async () => {
 it("multi-select sends chosen labels joined", async () => {
   vi.mocked(api.answerQuestion).mockResolvedValue(undefined);
   renderInbox([question({ multiSelect: true, options: ["A", "B", "C"] })]);
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
   await userEvent.click(screen.getByLabelText("A"));
+  expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
   await userEvent.click(screen.getByLabelText("C"));
   await userEvent.click(screen.getByRole("button", { name: "Send" }));
   expect(api.answerQuestion).toHaveBeenCalledWith("s1:r1:0", { text: "A, C" });
@@ -89,6 +94,15 @@ it("a budget 409 on answer shows the server's reason, with no claude.ai link, an
   expect(await screen.findByText("This session reached its daily spend limit.")).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Open in claude.ai" })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Apple" })).toBeEnabled();
+});
+
+it("a failed typed answer keeps its text in the box and shows the error", async () => {
+  vi.mocked(api.answerQuestion).mockRejectedValue(new Error("This session reached its daily spend limit."));
+  renderInbox();
+  await userEvent.type(screen.getByLabelText("Your answer"), "Something else");
+  await userEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(await screen.findByText("This session reached its daily spend limit.")).toBeInTheDocument();
+  expect(screen.getByLabelText("Your answer")).toHaveValue("Something else");
 });
 
 it("card shows repo and age, and the live conversation above the answer buttons", async () => {
