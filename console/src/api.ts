@@ -104,6 +104,8 @@ export const getSessionSkillSetup = () => call<SessionSkillSetup>("GET", "/api/h
 /** Records that the script is pasted into the environment's setup script. */
 export const confirmSessionSkillSetup = () => call<SessionSkillSetup>("POST", "/api/hub/session-skills/setup-script/confirm");
 export const clearSessionSkillSetup = () => call<SessionSkillSetup>("DELETE", "/api/hub/session-skills/setup-script/confirm");
+/** Keeps the owner's own setup script; "" removes it. The server takes any Fyrd block out of it. */
+export const saveSessionSkillCustomScript = (text: string) => call<SessionSkillSetup>("PUT", "/api/hub/session-skills/setup-script/custom", { text });
 /** The onboarding guide (docs/session-skills.md) as markdown. */
 export const getSessionSkillGuide = () => call<{ text: string }>("GET", "/api/hub/session-skills/guide");
 

@@ -199,7 +199,8 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     if (path === "/api/hub/session-skills/setup-script") {
       return route.fulfill({ json: {
         mode: "inline", confirmed: false, environmentId: null, skills: [], pluginSkills: [], inlineSkills: [], missingDefaults: [],
-        script: "# >>> fyrd plugin >>>\n# <<< fyrd plugin <<<\n", repository: "nhuizenga/fyrd",
+        script: "# >>> fyrd plugin >>>\n# <<< fyrd plugin <<<\n", block: "# >>> fyrd plugin >>>\n# <<< fyrd plugin <<<\n", custom: "",
+        repository: "nhuizenga/fyrd",
       } });
     }
     if (/^\/api\/hub\/memory\/pending\/[^/]+\/approve$/.test(path)) return route.fulfill({ json: { id: "approved", text: "approved", source: "agent", at: new Date().toISOString() } });

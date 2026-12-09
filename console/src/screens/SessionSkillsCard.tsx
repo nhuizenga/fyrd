@@ -45,6 +45,10 @@ function SetupScript({ setup, onChange, setError }: { setup: SessionSkillSetup; 
   const [copied, setCopied] = useState(false);
   const [guide, setGuide] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // The owner's own script as it is being edited; it follows the saved one when that changes.
+  const [own, setOwn] = useState(setup.custom ?? "");
+  useEffect(() => setOwn(setup.custom ?? ""), [setup.custom]);
+  const ownChanged = own !== (setup.custom ?? "");
 
   useEffect(() => {
     if (!copied) return;
@@ -88,15 +92,32 @@ function SetupScript({ setup, onChange, setError }: { setup: SessionSkillSetup; 
   };
 
   const where = setup.environmentId
-    ? `Paste this block into the setup script of environment ${setup.environmentId} at claude.ai/code`
-    : "Fyrd has no environment set (Settings, Environment), so sessions start in their controller's environment: paste this block into that environment's setup script at claude.ai/code";
+    ? `Paste this whole script into the setup script of environment ${setup.environmentId} at claude.ai/code`
+    : "Fyrd has no environment set (Settings, Environment), so sessions start in their controller's environment: paste this whole script into that environment's setup script at claude.ai/code";
 
   return (
     <>
       <Text variant="headline" el="h4" size="small">Setup script</Text>
+      <Textarea
+        label="Your setup script"
+        description="The environment's own setup commands, without the Fyrd block. Fyrd keeps them and puts them in the script below, after its block. Paste the environment's current script here: any Fyrd block in it is taken out when you save."
+        rows={6}
+        value={own}
+        onChange={(e) => setOwn(e.target.value)}
+        style={{ fontFamily: "ui-monospace, SFMono-Regular, Consolas, monospace" }}
+      />
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <Button appearance="secondary" disabled={busy || !ownChanged} onClick={() => run(async () => {
+          // The server keeps the text normalised, which can equal what it had: take its text either way.
+          const saved = await api.saveSessionSkillCustomScript(own);
+          setOwn(saved.custom ?? "");
+          return saved;
+        })}>Save your script</Button>
+        {ownChanged && <Text size="small" subdued>Not saved: the script below doesn&apos;t hold this change yet.</Text>}
+      </div>
       <Text size="small" subdued>
-        {where}, keeping anything else in the script. If the script has an older Fyrd block (from <code># &gt;&gt;&gt; fyrd plugin &gt;&gt;&gt;</code> to <code># &lt;&lt;&lt; fyrd plugin &lt;&lt;&lt;</code>, or from before the plugin <code># &gt;&gt;&gt; fyrd session skills</code> to <code># &lt;&lt;&lt; fyrd session skills &lt;&lt;&lt;</code>), replace it with this one.
-        {" "}It installs the fyrd plugin from github.com/{setup.repository} for sessions created afterwards. The block doesn&apos;t change when you edit skills here, but it changes with each release (its <code># fyrd &lt;version&gt;</code> line): after an update, copy it again and replace the old block, so the environment builds a new snapshot.
+        {where}, replacing everything there. It installs the fyrd plugin from github.com/{setup.repository} for sessions created afterwards, allows the <code>mcp__claude-code-remote__*</code> tools in Claude Code&apos;s user settings, and then runs your setup script.
+        {" "}The Fyrd block doesn&apos;t change when you edit skills here, but it changes with each release (its <code># fyrd &lt;version&gt;</code> line): after an update, copy the script again and replace the environment&apos;s, so the environment builds a new snapshot.
       </Text>
       <Textarea label="Setup script" rows={8} readOnly value={setup.script} style={{ fontFamily: "ui-monospace, SFMono-Regular, Consolas, monospace" }} />
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
@@ -111,7 +132,7 @@ function SetupScript({ setup, onChange, setError }: { setup: SessionSkillSetup; 
         <Text role="status" size="small">{copied ? "Copied." : ""}</Text>
       </div>
       {!setup.confirmed && (
-        <Text size="small" subdued>Confirm only after you saved the environment with the block in its setup script.</Text>
+        <Text size="small" subdued>Confirm only after you saved the environment with this script as its setup script.</Text>
       )}
       {setup.confirmed && (
         <Text size="small" subdued>
