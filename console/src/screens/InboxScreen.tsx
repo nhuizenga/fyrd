@@ -1,11 +1,11 @@
 import { useLayoutEffect, useRef, useState } from "react";
-import { Alert, Button, Flex, Text } from "@servicetitan/anvil2";
+import { Alert, Button, Text } from "@servicetitan/anvil2";
 import * as api from "../api";
 import Composer from "../components/Composer";
 import QuestionGroup from "../components/QuestionGroup";
 import ThreadItem from "../components/ThreadItem";
 import { relativeTime } from "../time";
-import { routeHref } from "../route";
+import { navigate } from "../route";
 import type { HubNotification, HubQuestion, HubSessionView } from "../types";
 import { useTranscript } from "../useTranscript";
 import type { ScreenProps } from "./ScreenProps";
@@ -58,7 +58,11 @@ function RequestCard({ group, session, onChanged }: {
     <section className="card" aria-label={`Question from ${first.sessionTitle}`}>
       <Text variant="body" size="small" subdued>{meta}</Text>
       <Conversation sessionId={first.sessionId} pendingToolUseIds={new Set(group.map((q) => q.toolUseId))} />
-      <QuestionGroup group={group} onChanged={onChanged} />
+      <QuestionGroup
+        group={group}
+        onChanged={onChanged}
+        actions={<Button appearance="secondary" onClick={() => navigate("sessions", first.sessionId)}>Open session</Button>}
+      />
     </section>
   );
 }
@@ -103,14 +107,14 @@ function NotificationCard({ n, session, onChanged }: {
         blocked={blocked}
         hint={blocked ? "Add budget to continue" : undefined}
         height={72}
+        actions={
+          <>
+            <Button appearance="ghost" disabled={sending} onClick={() => void act(() => api.dismissNotification(n.id))}>Dismiss</Button>
+            <Button appearance="secondary" onClick={() => navigate("sessions", n.sessionId)}>Open session</Button>
+          </>
+        }
         onSend={(text, fileIds) => act(() => (fileIds.length ? api.sendMessage(n.sessionId, text, fileIds) : api.sendMessage(n.sessionId, text)))}
       />
-      <Flex gap="2">
-        <Button appearance="ghost" size="small" disabled={sending} onClick={() => void act(() => api.dismissNotification(n.id))}>
-          Dismiss
-        </Button>
-        <a href={routeHref("sessions", n.sessionId)}>Open session</a>
-      </Flex>
     </section>
   );
 }

@@ -174,16 +174,14 @@ test.describe("Sessions", () => {
     await expect(pane.getByText("63% of $75.00 limit today")).toBeVisible();
   });
 
-  test("a pending question is answerable in the thread; Other reveals the text box", async ({ page }) => {
+  test("a pending question is answerable in the thread; free text goes through the composer", async ({ page }) => {
     const { sent } = await mockApi(page, { transcripts: { session_b2: docsTranscript() }, questions: [QUESTION] });
     await page.goto("/#/sessions/session_b2");
     const card = page.getByRole("region", { name: "Question waiting for you" });
     await expect(card.getByRole("button", { name: "Markdown" })).toBeVisible();
     await expect(card.getByText("Plain text that renders anywhere")).toBeVisible();
-    await expect(card.getByLabel("Your answer")).toHaveCount(0);
-    await card.getByRole("button", { name: "Other" }).click();
     await card.getByLabel("Your answer").fill("reStructuredText");
-    await card.getByRole("button", { name: "Send answer" }).click();
+    await card.getByRole("button", { name: "Send" }).click();
     await expect.poll(() => sent).toContainEqual({ url: "/api/hub/questions/session_b2%3Areq1%3A0/answer", body: { text: "reStructuredText" } });
   });
 
@@ -341,13 +339,40 @@ test.describe("Inbox", () => {
     expect((await box(log)).y).toBeLessThan((await box(answer)).y);
     const collapsed = (await box(log)).height;
     expect(collapsed).toBeLessThan(140);
-    await expect(page.getByLabel("Your answer")).toHaveCount(0);
 
     await page.getByRole("button", { name: "Show whole conversation" }).click();
     await expect(log.getByText("Write the docs.")).toBeVisible();
     expect((await box(log)).height).toBeGreaterThan(collapsed);
     await expect(answer).toBeInViewport();
   });
+});
+
+test.describe("Inbox action row", () => {
+  const notification = { id: "session_b2:1", sessionId: "session_b2", sessionTitle: "builder-docs", headline: "Which docs format?", text: "Still open.", at: new Date().toISOString() };
+  for (const width of [360, 600, 1440]) {
+    test(`notification card actions fit the card at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      await mockApi(page, { notifications: [notification] });
+      await page.goto("/#/inbox");
+      const card = page.getByRole("region", { name: /builder-docs/ });
+      const open = card.getByRole("button", { name: "Open session" });
+      await expect(open).toBeVisible();
+      const cardBox = await box(card);
+      const names = ["Dismiss", "Open session", "Send"];
+      const heights = new Set<number>();
+      for (const name of names) {
+        const b = await box(card.getByRole("button", { name, exact: true }));
+        expect(b.x).toBeGreaterThanOrEqual(cardBox.x);
+        expect(b.x + b.width).toBeLessThanOrEqual(cardBox.x + cardBox.width + 0.5);
+        heights.add(Math.round(b.height));
+      }
+      expect(heights.size).toBe(1);
+      expect(await card.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      const xs = await Promise.all(names.map(async (n) => (await box(card.getByRole("button", { name: n, exact: true }))).x));
+      if (width === 1440) expect(xs[0]).toBeLessThan(xs[1]);
+      expect(xs[1]).toBeLessThan(xs[2] + 1);
+    });
+  }
 });
 
 test.describe("Settings and shell", () => {

@@ -1,5 +1,5 @@
 import type { Page } from "@playwright/test";
-import type { ControllerLaunch, HubPersona, HubQuestion, MemoryEntry, HubSessionView, HubState, PullRequestStatus, StackMergeView, TranscriptItem } from "../src/types";
+import type { ControllerLaunch, HubNotification, HubPersona, HubQuestion, MemoryEntry, HubSessionView, HubState, PullRequestStatus, StackMergeView, TranscriptItem } from "../src/types";
 
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000).toISOString();
 
@@ -81,6 +81,7 @@ const sse = (items: TranscriptItem[]) =>
 export interface MockOptions {
   transcripts?: Record<string, TranscriptItem[]>;
   questions?: HubQuestion[];
+  notifications?: HubNotification[];
   memory?: MemoryEntry[];
   /** Adds a builder with a three-PR stack, and serves its PR statuses. */
   stack?: boolean;
@@ -109,7 +110,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
   let uploads = 0;
   let sessionOrder: { sessions: string[]; groups: string[] } = { sessions: [], groups: [] };
   const state: HubState = {
-    sessions: [...(opts.sessions ?? SESSIONS), ...(opts.stack ? [STACK_SESSION] : [])].map((x) => (opts.prs && x.id === "session_b1" ? { ...x, pullRequests: opts.prs.map((p) => p.url) } : x)), questions: opts.questions ?? [], signedOut: false, lastError: null,
+    sessions: [...(opts.sessions ?? SESSIONS), ...(opts.stack ? [STACK_SESSION] : [])].map((x) => (opts.prs && x.id === "session_b1" ? { ...x, pullRequests: opts.prs.map((p) => p.url) } : x)), questions: opts.questions ?? [], notifications: opts.notifications ?? [], signedOut: false, lastError: null,
     lastPollAt: new Date().toISOString(),
     budget: { date: "2026-11-01", timeZone: "UTC", fyrdCostToday: 120, fyrdLimitUsd: 500, fyrdBlocked: false },
     launches: opts.launches ?? [],

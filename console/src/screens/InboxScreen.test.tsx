@@ -8,7 +8,10 @@ import InboxScreen from "./InboxScreen";
 
 vi.mock("../api");
 
-beforeEach(() => vi.resetAllMocks());
+beforeEach(() => {
+  vi.resetAllMocks();
+  window.location.hash = "";
+});
 
 const renderInbox = (qs = [question({ options: ["Apple", "Banana"] })]) => {
   const onChanged = vi.fn();
@@ -29,22 +32,37 @@ it("option click answers", async () => {
   expect(onChanged).toHaveBeenCalled();
 });
 
-it("the answer box appears only after choosing Other", async () => {
+it("a free-text answer goes through the composer: Enter sends it, as for a message", async () => {
   vi.mocked(api.answerQuestion).mockResolvedValue(undefined);
   renderInbox();
-  expect(screen.queryByLabelText("Your answer")).not.toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Other" }));
-  await userEvent.type(screen.getByLabelText("Your answer"), "Something else");
-  await userEvent.click(screen.getByRole("button", { name: "Send answer" }));
+  expect(screen.queryByRole("button", { name: "Other" })).not.toBeInTheDocument();
+  await userEvent.type(screen.getByLabelText("Your answer"), "Something else{Enter}");
   expect(api.answerQuestion).toHaveBeenCalledWith("s1:r1:0", { text: "Something else" });
 });
 
-it("multi-select Other adds free text to the chosen labels", async () => {
+it("the Send button sends the typed answer", async () => {
+  vi.mocked(api.answerQuestion).mockResolvedValue(undefined);
+  renderInbox();
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
+  await userEvent.type(screen.getByLabelText("Your answer"), "Something else");
+  await userEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(api.answerQuestion).toHaveBeenCalledWith("s1:r1:0", { text: "Something else" });
+});
+
+it("a question card shows Open session left of Send in the same row, and it opens the session", async () => {
+  renderInbox();
+  const open = screen.getByRole("button", { name: "Open session" });
+  const send = screen.getByRole("button", { name: "Send" });
+  expect(open.parentElement).toBe(send.parentElement);
+  expect(open.compareDocumentPosition(send) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  await userEvent.click(open);
+  expect(window.location.hash).toBe("#/sessions/s1");
+});
+
+it("multi-select adds free text to the chosen labels", async () => {
   vi.mocked(api.answerQuestion).mockResolvedValue(undefined);
   renderInbox([question({ multiSelect: true, options: ["A", "B"] })]);
-  expect(screen.queryByLabelText("Your answer")).not.toBeInTheDocument();
   await userEvent.click(screen.getByLabelText("A"));
-  await userEvent.click(screen.getByLabelText("Other"));
   await userEvent.type(screen.getByLabelText("Your answer"), "Z");
   await userEvent.click(screen.getByRole("button", { name: "Send" }));
   expect(api.answerQuestion).toHaveBeenCalledWith("s1:r1:0", { text: "A, Z" });
@@ -53,7 +71,9 @@ it("multi-select Other adds free text to the chosen labels", async () => {
 it("multi-select sends chosen labels joined", async () => {
   vi.mocked(api.answerQuestion).mockResolvedValue(undefined);
   renderInbox([question({ multiSelect: true, options: ["A", "B", "C"] })]);
+  expect(screen.getByRole("button", { name: "Send" })).toBeDisabled();
   await userEvent.click(screen.getByLabelText("A"));
+  expect(screen.getByRole("button", { name: "Send" })).toBeEnabled();
   await userEvent.click(screen.getByLabelText("C"));
   await userEvent.click(screen.getByRole("button", { name: "Send" }));
   expect(api.answerQuestion).toHaveBeenCalledWith("s1:r1:0", { text: "A, C" });
@@ -74,6 +94,15 @@ it("a budget 409 on answer shows the server's reason, with no claude.ai link, an
   expect(await screen.findByText("This session reached its daily spend limit.")).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Open in claude.ai" })).not.toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Apple" })).toBeEnabled();
+});
+
+it("a failed typed answer keeps its text in the box and shows the error", async () => {
+  vi.mocked(api.answerQuestion).mockRejectedValue(new Error("This session reached its daily spend limit."));
+  renderInbox();
+  await userEvent.type(screen.getByLabelText("Your answer"), "Something else");
+  await userEvent.click(screen.getByRole("button", { name: "Send" }));
+  expect(await screen.findByText("This session reached its daily spend limit.")).toBeInTheDocument();
+  expect(screen.getByLabelText("Your answer")).toHaveValue("Something else");
 });
 
 it("card shows repo and age, and the live conversation above the answer buttons", async () => {
@@ -134,7 +163,17 @@ describe("notifications", () => {
     expect(card).toHaveTextContent(/acme\/web/);
     expect(screen.queryByText("You're all caught up")).not.toBeInTheDocument();
     expect(FakeEventSource.latest().url).toBe("/api/hub/sessions/s1/stream");
-    expect(screen.getByRole("link", { name: "Open session" })).toHaveAttribute("href", "#/sessions/s1");
+  });
+
+  it("Dismiss, Open session and Send share one row, in that order, and Open session navigates", async () => {
+    renderNotice();
+    const [dismiss, open, send] = ["Dismiss", "Open session", "Send"].map((name) => screen.getByRole("button", { name }));
+    expect(screen.queryByRole("link", { name: "Open session" })).not.toBeInTheDocument();
+    expect(dismiss.parentElement).toBe(send.parentElement);
+    expect(open.parentElement).toBe(send.parentElement);
+    expect(Array.from(send.parentElement!.children)).toEqual([dismiss, open, send]);
+    await userEvent.click(open);
+    expect(window.location.hash).toBe("#/sessions/s1");
   });
 
   it("reply sends an ordinary message to the session", async () => {

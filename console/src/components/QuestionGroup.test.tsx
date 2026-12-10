@@ -27,6 +27,7 @@ describe("QuestionGroup option descriptions", () => {
 
   it("renders no description text when the server sends none", () => {
     const { container } = render(<QuestionGroup group={[question({ options: ["Apple", "Banana"] })]} onChanged={() => {}} />);
-    expect(container.textContent).toBe("Which DB?AppleBananaOther");
+    expect(container.querySelector(".question-option")).toBeNull();
+    expect(container.querySelector(".question-options")?.textContent).toBe("AppleBanana");
   });
 });
