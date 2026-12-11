@@ -18,14 +18,18 @@ public static partial class HubPrompt
         string.Join("\n\n", new[] { Instructions(personas, config, skills, sessionSkills, pluginVersion) }.Concat(MemoryBlocks(memory, personas)));
 
     /// <summary>
-    /// Everything but memory: the Controller definition, settings, peasant personas and skills. A session that runs a
-    /// persona as a subagent gets none of that persona's text here: its brief tells the subagent to load the persona's
-    /// plugin skill (<c>fyrd:&lt;id&gt;</c>) itself and follow only the sections it names.
+    /// Everything but memory: the Controller definition, settings, peasant personas and skills.
     /// <para>
     /// A <c>peasant-persona</c> block holds what <see cref="SessionSkills.Compose"/> makes of the persona and its role's
     /// session skills, so whatever the Controller copies from the block into a session's system prompt carries them: a
     /// line per skill the fyrd plugin ships when the owner confirmed the environment installs it, else (and for a skill
     /// edited or added in the console) the skill's whole body.
+    /// </para>
+    /// <para>
+    /// When the owner confirmed the plugin, the persona itself is the same kind of line: <see cref="PersonaPointer"/>,
+    /// which has the session load the persona skill <c>fyrd:&lt;id&gt;</c>, stands in for the persona's text. The
+    /// Controller's message then carries no peasant persona text, and the Controller copies only that line into each
+    /// session it starts. Without the plugin each block holds the persona's whole text.
     /// </para>
     /// <para>
     /// The Controller request skills (<see cref="HubSkills"/>) are, the same way, one <c>controller-skills</c> block of
@@ -50,7 +54,7 @@ public static partial class HubPrompt
             $"<hub-settings>\nenvironment_id: {config.EnvironmentId ?? ""}\npermission_mode: auto\nsession_cap: {config.SessionCap}\n</hub-settings>",
         };
         foreach (var p in personas.Where(p => p.Id != ControllerId))
-            sections.Add($"<peasant-persona id=\"{AttrEscape(p.Id)}\" name=\"{AttrEscape(p.Name)}\" model=\"{AttrEscape(p.Model)}\">{Safe(SessionSkills.Compose(p, sessionSkills, installed) + VersionLine(pluginVersion))}</peasant-persona>");
+            sections.Add($"<peasant-persona id=\"{AttrEscape(p.Id)}\" name=\"{AttrEscape(p.Name)}\" model=\"{AttrEscape(p.Model)}\">{Safe(PeasantPersonaText(p, sessionSkills, installed) + VersionLine(pluginVersion))}</peasant-persona>");
         if (installed && skills is { Count: > 0 })
             sections.Add(ControllerSkillPointers(skills));
         else
@@ -77,6 +81,28 @@ public static partial class HubPrompt
     private static string ControllerSkillPointers(IReadOnlyList<HubSkill> skills) =>
         "<controller-skills plugin=\"fyrd\">\n" + Safe(ControllerSkillsIntro + "\n\n"
             + string.Join("\n", skills.Select(s => $"- `{SessionSkillScript.PluginSkillName(s.Name)}`: {s.Description}"))) + "\n</controller-skills>";
+
+    /// <summary>
+    /// The persona text a session of this role gets, before the version line: with the plugin confirmed, the
+    /// <see cref="PersonaPointer"/> and its role's session skills as lines (or whole bodies for skills not in the plugin);
+    /// without it, the persona's whole text and its session skills' bodies.
+    /// </summary>
+    public static string PeasantPersonaText(HubPersona persona, IReadOnlyList<SessionSkill>? sessionSkills, bool installed) =>
+        SessionSkills.Compose(installed ? persona with { Definition = PersonaPointer(persona) } : persona, sessionSkills, installed);
+
+    /// <summary>
+    /// What a <c>peasant-persona</c> block holds in place of the persona's text when the owner confirmed the environment
+    /// installs the fyrd plugin: load the persona skill first, after the version check that the persona's own Plugin
+    /// version bullet would otherwise make (the persona isn't loaded yet, and an older plugin's persona skill may not be
+    /// loadable at all).
+    /// </summary>
+    public static string PersonaPointer(HubPersona persona) =>
+        $"You are a Fyrd {persona.Name}. Your instructions are the fyrd plugin skill `{SessionSkillScript.PluginSkillName(persona.Id)}`, not text here. "
+        + "Before you do anything else, compare the `<fyrd-version>` line at the end of this text with your installed fyrd plugin (`claude plugin list`): "
+        + "if yours is older, tell the owner, and your controller (the `Controller:` line of your first prompt) with `send_message`, "
+        + "`Blocked: fyrd plugin <installed> is older than <expected>`, and stop. If there is no `<fyrd-version>` line or `claude plugin list` fails, skip that check. "
+        + $"Then load `{SessionSkillScript.PluginSkillName(persona.Id)}` with the Skill tool and follow it as your instructions; act on your first prompt only after it has loaded. "
+        + $"If it is not in your skill list or won't load, tell the owner and your controller `Blocked: cannot load {SessionSkillScript.PluginSkillName(persona.Id)}`, and stop.";
 
     /// <summary>The owner's launch instructions, last in a new controller's opening message.</summary>
     public static string OwnerInstructions(string text) => "<owner-instructions>\n" + Safe(text) + "\n</owner-instructions>";

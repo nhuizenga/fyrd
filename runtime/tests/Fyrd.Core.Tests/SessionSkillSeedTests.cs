@@ -271,7 +271,9 @@ public sealed class SessionSkillSeedTests(ITestOutputHelper output) : IDisposabl
         Assert.EndsWith(">" + SessionSkills.Compose(builder, skills, installed: false), inline, StringComparison.Ordinal);
         Assert.Contains("# Stacked pull requests", inline, StringComparison.Ordinal);
         var installed = Block(new FyrdConfig("env_abc", SessionSkillsPlugin: true));
-        Assert.EndsWith(">" + SessionSkills.Compose(builder, skills, installed: true), installed, StringComparison.Ordinal);
+        Assert.EndsWith(">" + HubPrompt.PeasantPersonaText(builder, skills, installed: true), installed, StringComparison.Ordinal);
+        Assert.Contains(HubPrompt.PersonaPointer(builder), installed, StringComparison.Ordinal);
+        Assert.DoesNotContain(builder.Definition, installed, StringComparison.Ordinal);
         Assert.DoesNotContain("# Stacked pull requests", installed, StringComparison.Ordinal);
         Assert.Contains("`fyrd:stacked-pull-requests`", installed, StringComparison.Ordinal);
     }

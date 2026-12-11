@@ -59,13 +59,14 @@ internal static class SessionSkillEndpoints
             skills.Delete(name) ? Results.NoContent() : NotFound(name)));
 
         // What a session of this role is given as its persona text right now: the stored persona with its session skills,
-        // as lines or as whole bodies.
+        // as lines or as whole bodies, or, in installed mode, the line that has it load its persona skill instead of the persona.
         app.MapGet("/api/hub/personas/{id}/prompt", (string id, HubPersonas personas, SessionSkills skills, ConfigStore config) => ApiErrors.Run(() =>
         {
             if (personas.Get(id) is not { } persona) return Results.Problem($"Persona '{id}' not found.", statusCode: StatusCodes.Status404NotFound);
             var list = skills.List();
             var mode = SessionSkills.Mode(config.Load());
-            var text = SessionSkills.Compose(persona, list, mode == SessionSkillMode.Installed);
+            var text = persona.Id == "controller" ? SessionSkills.Compose(persona, list, mode == SessionSkillMode.Installed)
+                : HubPrompt.PeasantPersonaText(persona, list, mode == SessionSkillMode.Installed);
             return Results.Ok(new { id = persona.Id, mode = Name(mode), words = SessionSkills.WordCount(text), text });
         }));
 
