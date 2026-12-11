@@ -85,11 +85,12 @@ public sealed class HubSeedTests : IDisposable
 
     /// <summary>
     /// Each persona is a skill of the fyrd plugin, <c>fyrd:&lt;id&gt;</c>, at the one depth the plugin loader scans. The
-    /// plugin is installed environment-wide, so a session never loads a persona on its own: only a person runs it. No
-    /// persona runs as another persona's subagent any more (each is its own session), so none is left loadable.
+    /// plugin is installed environment-wide. A peasant persona is loadable, since a session a controller starts loads its
+    /// own persona skill when its system prompt says so (<see cref="HubPrompt.PersonaPointer"/>), and its description says
+    /// to load it only then. The Controller persona stays for a person to run: Fyrd sends its text to each controller.
     /// </summary>
     [Fact]
-    public void EveryPersona_IsAPluginSkill_OnlyAPersonRuns()
+    public void EveryPersona_IsAPluginSkill_PeasantsLoadOnlyWhenTheirSystemPromptSaysSo()
     {
         var root = Path.GetDirectoryName(SeedDir())!;
         Assert.True(File.Exists(Path.Combine(root, ".claude-plugin", "plugin.json")));
@@ -99,7 +100,12 @@ public sealed class HubSeedTests : IDisposable
             Assert.True(FrontMatter.TryParse(File.ReadAllText(Path.Combine(SeedDir(), id, "SKILL.md")), out var fields, out _), id);
             Assert.Equal(id, fields["name"]);
             Assert.Equal(HubPersonas.Kind, fields["kind"]);
-            Assert.Equal("true", fields["disable-model-invocation"]);
+            if (id == "controller") Assert.Equal("true", fields["disable-model-invocation"]);
+            else
+            {
+                Assert.False(fields.ContainsKey("disable-model-invocation"), id);
+                Assert.Contains($"Load it with the Skill tool only when your system prompt tells you to load fyrd:{id};", fields["description"], StringComparison.Ordinal);
+            }
             Assert.StartsWith("Fyrd persona: ", fields["description"], StringComparison.Ordinal);
             Assert.Contains($"/fyrd:{id}", fields["description"], StringComparison.Ordinal);
             Assert.InRange(fields["description"].Length, 1, SessionSkills.MaxDescriptionLength);

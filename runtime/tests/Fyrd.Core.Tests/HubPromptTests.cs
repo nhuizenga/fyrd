@@ -103,6 +103,45 @@ public sealed class HubPromptTests : IDisposable
         Assert.DoesNotContain("subagent-persona", p, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// With the plugin confirmed, a peasant persona block holds the pointer to its persona skill instead of its text, then
+    /// its role's session skills and the version line; the Controller's own text stays whole.
+    /// </summary>
+    [Fact]
+    public void Instructions_PluginInstalled_PointAtEachPersonaSkill_InsteadOfEmbeddingIt()
+    {
+        var skills = new[] { new SessionSkill("github", "GitHub: load before GitHub calls.", ["builder"], "GH-BODY", InPlugin: true),
+            new SessionSkill("fyrd-mine", "Mine: use it.", ["builder"], "MINE-BODY") };
+        var p = HubPrompt.Instructions([Controller, Builder, Validator], Config with { SessionSkillsPlugin = true }, [], skills, "0.2.82");
+        Assert.StartsWith("CONTROLLER-DEF", p, StringComparison.Ordinal);
+        Assert.DoesNotContain("BUILDER-DEF", p, StringComparison.Ordinal);
+        Assert.DoesNotContain("VALIDATOR-INTRO", p, StringComparison.Ordinal);
+        Assert.Contains($"<peasant-persona id=\"validator\" name=\"Validator\" model=\"claude-sonnet-5-5\">{HubPrompt.PersonaPointer(Validator)}\n\n<fyrd-version>0.2.82</fyrd-version></peasant-persona>", p, StringComparison.Ordinal);
+        var builder = p[p.IndexOf("<peasant-persona id=\"builder\"", StringComparison.Ordinal)..];
+        builder = builder[..builder.IndexOf("</peasant-persona>", StringComparison.Ordinal)];
+        Assert.Contains(HubPrompt.PersonaPointer(Builder), builder, StringComparison.Ordinal);
+        Assert.Contains("- `fyrd:github`: GitHub: load before GitHub calls.", builder, StringComparison.Ordinal);
+        Assert.Contains("MINE-BODY", builder, StringComparison.Ordinal);
+        Assert.DoesNotContain("GH-BODY", builder, StringComparison.Ordinal);
+        Assert.EndsWith("<fyrd-version>0.2.82</fyrd-version>", builder, StringComparison.Ordinal);
+
+        var inline = HubPrompt.Instructions([Controller, Builder, Validator], Config, [], skills, "0.2.82");
+        Assert.Contains("BUILDER-DEF", inline, StringComparison.Ordinal);
+        Assert.DoesNotContain(HubPrompt.PersonaPointer(Builder), inline, StringComparison.Ordinal);
+    }
+
+    /// <summary>The pointer names the persona skill, checks the plugin version before loading it, and says what to do when it can't load.</summary>
+    [Fact]
+    public void PersonaPointer_ChecksTheVersion_ThenLoadsTheSkill()
+    {
+        var text = HubPrompt.PersonaPointer(Validator);
+        Assert.StartsWith("You are a Fyrd Validator. Your instructions are the fyrd plugin skill `fyrd:validator`, not text here.", text, StringComparison.Ordinal);
+        var check = text.IndexOf("`Blocked: fyrd plugin <installed> is older than <expected>`", StringComparison.Ordinal);
+        var load = text.IndexOf("Then load `fyrd:validator` with the Skill tool", StringComparison.Ordinal);
+        Assert.True(check > 0 && check < load);
+        Assert.Contains("`Blocked: cannot load fyrd:validator`", text, StringComparison.Ordinal);
+    }
+
     /// <summary>With a plugin version, each peasant persona's text ends with its <c>fyrd-version</c> line; the Controller's does not, and without a version nothing is added.</summary>
     [Fact]
     public void Instructions_WithAPluginVersion_EndEachPersonaWithItsVersionLine()

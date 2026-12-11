@@ -188,9 +188,10 @@ public class SessionSkillApiTests
         Assert.Contains("If the skill is not in your skill list, stop and ask the owner.", installed, StringComparison.Ordinal);
         Assert.DoesNotContain("POST /repos/{owner}/{repo}/stacks", installed, StringComparison.Ordinal);
         Assert.True(prompt.GetProperty("words").GetInt32() < SessionSkills.WordCount(inline));
-        // A persona without session skills is the stored text in either mode.
-        Assert.Equal((await Get(c, "/api/hub/personas/reviewer")).GetProperty("definition").GetString(),
-            (await Get(c, "/api/hub/personas/reviewer/prompt")).GetProperty("text").GetString());
+        // In installed mode a persona without session skills is only the line that has the session load its persona skill.
+        var reviewer = (await Get(c, "/api/hub/personas/reviewer/prompt")).GetProperty("text").GetString()!;
+        Assert.StartsWith("You are a Fyrd Reviewer. Your instructions are the fyrd plugin skill `fyrd:reviewer`, not text here.", reviewer, StringComparison.Ordinal);
+        Assert.DoesNotContain((await Get(c, "/api/hub/personas/reviewer")).GetProperty("definition").GetString()!, reviewer, StringComparison.Ordinal);
 
         // An edited skill is no longer the plugin's text: the Builder gets the whole text again, with the edit.
         var skill = await Get(c, $"/api/hub/session-skills/{Stacks}");

@@ -289,10 +289,10 @@ public sealed class PersonaSwarmTests : IDisposable
     [InlineData("validator")]
     [InlineData("reviewer")]
     [InlineData("investigator")]
-    public void FormerSubagentPersonas_AreRunOnlyByAPerson(string id)
+    public void FormerSubagentPersonas_AreLoadedOnlyAsTheSessionsOwnPersona(string id)
     {
         Assert.True(FrontMatter.TryParse(Skill(id), out var fields, out _), id);
-        Assert.Equal("true", fields["disable-model-invocation"]);
+        Assert.Contains("only when your system prompt tells you to load", fields["description"], StringComparison.Ordinal);
         Assert.DoesNotContain("subagent", fields["description"], StringComparison.Ordinal);
     }
 

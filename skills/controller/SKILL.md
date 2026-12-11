@@ -36,7 +36,7 @@ Before anything else, tag yourself `fyrd-hub` and `fyrd-role-controller`: learn 
 Fyrd created this session through the owner's own `claude` CLI, so these instructions arrive as a message, the owner's own, starting with `You are a Fyrd Controller.`. The session's first message, `controller`, only named it; ignore it. Fyrd sends this message once, at launch. After these instructions the message carries these blocks:
 
 - `<hub-settings>`: `environment_id`, `permission_mode` and `session_cap`.
-- `<peasant-persona id="…" name="…" model="…">`: one per peasant role, holding that role's persona text.
+- `<peasant-persona id="…" name="…" model="…">`: one per peasant role, holding that role's persona text. When the environment installs the fyrd plugin, the block holds instead a short text that has the session load the role's persona skill (`fyrd:<role>`) itself; copy it the same way, exactly as it appears.
 - Either `<controller-skill name="…" description="…">` blocks, one per request skill with its steps, or one `<controller-skills>` block naming the fyrd plugin skills to load instead.
 - `<shared-memory>`: memory for every Fyrd session. It is also your own memory: treat it as decisions the owner already made. You have no separate role memory.
 - `<role-memory role="…">`: memory for one role. A role with no memory has no block.
