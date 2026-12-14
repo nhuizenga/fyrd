@@ -19,7 +19,7 @@ public sealed partial class HubRunner(
     HubState state, FyrdPaths paths, TimeProvider time, CostLedger ledger, CostGuard guard, PendingMemory pending,
     IOwnerMessages owner, OwnedPullRequests? ownedPrs = null, NotificationDismissals? dismissals = null,
     SessionPullRequests? sessionPrs = null, TimeSpan? prWait = null, TimeSpan? idleReadInterval = null,
-    SwarmCascade? cascade = null)
+    FyrdCascade? cascade = null)
 {
     /// <summary>
     /// How often an idle session that has not changed is read. Most hub sessions sit idle; reading each of them every pass
@@ -112,7 +112,7 @@ public sealed partial class HubRunner(
     /// <summary>The registered controllers this pass read by id as archived or gone (404).</summary>
     internal IReadOnlySet<string> GoneControllers { get; private set; } = new HashSet<string>();
     private readonly SessionPullRequests _sessionPrs = sessionPrs ?? new(paths, time);
-    private readonly SwarmCascade _cascade = cascade ?? new(cloud, registry);
+    private readonly FyrdCascade _cascade = cascade ?? new(cloud, registry);
 
     [GeneratedRegex("^[a-z0-9-]{1,40}$", RegexOptions.CultureInvariant)]
     private static partial Regex ScopeRegex();

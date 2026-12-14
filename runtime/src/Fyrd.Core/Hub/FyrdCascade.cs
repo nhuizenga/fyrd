@@ -7,13 +7,13 @@ namespace Fyrd.Core.Hub;
 public sealed record CascadeResult(IReadOnlyList<string> Archived, IReadOnlyList<string> DroppedControllers, string? Error);
 
 /// <summary>
-/// Archives the swarm of a controller that is gone (archived on claude.ai, from the console or by any other path, or
+/// Archives the fyrd of a controller that is gone (archived on claude.ai, from the console or by any other path, or
 /// deleted). Only a parent in the <see cref="ControllerRegistry"/> cascades: a <c>fyrd-parent-</c> tag naming a session
 /// Fyrd never knew (a typo, a hand-made session, another account's id) leaves the child an orphan. A parent whose state
 /// can't be read archives nothing. Standing sessions (<c>fyrd-parent-none</c>, legacy Tuner and Monitor) and orphans are
 /// never touched. A gone controller leaves the registry once none of its children is left.
 /// </summary>
-public sealed class SwarmCascade(ICloudSessions cloud, ControllerRegistry registry)
+public sealed class FyrdCascade(ICloudSessions cloud, ControllerRegistry registry)
 {
     private const string ControllerRole = "controller";
 
@@ -28,16 +28,16 @@ public sealed class SwarmCascade(ICloudSessions cloud, ControllerRegistry regist
         string? error = null;
         var listedIds = listed.Select(l => l.Id).ToHashSet(StringComparer.Ordinal);
 
-        var swarms = listed
+        var fyrds = listed
             .Where(l => l.Role != ControllerRole && !HubSessionView.IsStanding(l.Role, l.Tags))
             .Select(l => (l.Id, Parent: HubSessionView.ParentOf(l.Tags)))
             .Where(l => l.Parent is not null && !liveControllers.Contains(l.Parent) && registry.Contains(l.Parent))
             .GroupBy(l => l.Parent!, StringComparer.Ordinal)
             .ToList();
 
-        foreach (var swarm in swarms)
+        foreach (var fyrd in fyrds)
         {
-            var parent = swarm.Key;
+            var parent = fyrd.Key;
             bool gone;
             try { gone = goneControllers.Contains(parent) || await GoneAsync(parent, ct); }
             catch (Exception e) when (IsRetryable(e, ct))
@@ -48,7 +48,7 @@ public sealed class SwarmCascade(ICloudSessions cloud, ControllerRegistry regist
             if (!gone) continue;
 
             var all = true;
-            foreach (var (child, _) in swarm)
+            foreach (var (child, _) in fyrd)
             {
                 try
                 {
@@ -68,7 +68,7 @@ public sealed class SwarmCascade(ICloudSessions cloud, ControllerRegistry regist
         }
 
         // A gone controller with no children left listed has nothing more to cascade.
-        var withChildren = swarms.Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
+        var withChildren = fyrds.Select(g => g.Key).ToHashSet(StringComparer.Ordinal);
         foreach (var id in goneControllers)
             if (!withChildren.Contains(id) && !listedIds.Contains(id) && registry.Contains(id))
             {

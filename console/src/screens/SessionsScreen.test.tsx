@@ -49,8 +49,8 @@ const two = () =>
     ],
   });
 
-/** Two swarms, a standing Tuner and an orphan. */
-const swarms = (o: Partial<HubState> = {}) =>
+/** Two fyrds, a standing Tuner and an orphan. */
+const fyrds = (o: Partial<HubState> = {}) =>
   hubState({
     sessions: [
       session({ id: "c1", title: "controller-2612011430", role: "controller", summary: "rework session mgmt", lastActivity: "2026-12-01T14:00:00Z" }),
@@ -70,7 +70,7 @@ const launch = (o: Partial<ControllerLaunch> = {}): ControllerLaunch => ({
   startedAt: "2026-12-01T15:00:00Z", sessionId: null, error: null, done: false, ...o,
 });
 const before = (a: Element, b: Element) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0;
-const swarmOrder = () => screen.getAllByRole("region").map((r) => r.getAttribute("aria-label")).filter((n) => n?.endsWith(" swarm"));
+const fyrdOrder = () => screen.getAllByRole("region").map((r) => r.getAttribute("aria-label")).filter((n) => n?.endsWith(" fyrd"));
 /** The `<li>` of a session's row. */
 const rowItem = (id: string) => document.querySelector<HTMLElement>(`li[data-session-id="${id}"]`)!;
 
@@ -89,19 +89,19 @@ describe("new controller", () => {
   };
 
   it("a New controller row is first in the list, above search, styled as a session row", () => {
-    renderScreen(swarms());
+    renderScreen(fyrds());
     const pane = screen.getByRole("complementary", { name: "Session list" });
     const rows = within(pane).getAllByRole("button").filter((b) => b.className.includes("row-btn"));
     expect(rows[0]).toBe(newRow());
     expect(newRow()).toHaveClass("session-row");
-    expect(newRow()).toHaveTextContent("Start a new swarm");
+    expect(newRow()).toHaveTextContent("Start a new fyrd");
     expect(before(newRow(), screen.getByLabelText("Search sessions"))).toBe(true);
     expect(before(screen.getByLabelText("Search sessions"), rowButton("controller-2612011430"))).toBe(true);
     expect(screen.queryByRole("form", { name: "New controller" })).not.toBeInTheDocument();
   });
 
   it("with nothing selected the thread pane points at New controller", () => {
-    renderScreen(swarms());
+    renderScreen(fyrds());
     expect(screen.getByText("Select a session, or New controller to start one.")).toBeInTheDocument();
   });
 
@@ -110,7 +110,7 @@ describe("new controller", () => {
       { id: "builder", name: "Builder", model: "claude-haiku-5-5", definition: "", locked: false },
       { id: "controller", name: "Controller", model: "claude-sonnet-5-5", definition: "", locked: true },
     ]);
-    renderScreen(swarms());
+    renderScreen(fyrds());
     await openNew();
     expect(window.location.hash).toBe("#/sessions/new");
     expect(newRow()).toHaveAttribute("aria-current", "true");
@@ -133,7 +133,7 @@ describe("new controller", () => {
   it("Send launches with the chosen model, clears the box and shows a starting row and line", async () => {
     vi.mocked(api.getPersonas).mockResolvedValue([{ id: "controller", name: "Controller", model: "claude-opus-5-5", definition: "", locked: true }]);
     vi.mocked(api.launchController).mockResolvedValue({ pendingId: "launch_x", name: "controller-2612011500" });
-    const onChanged = renderScreen(swarms());
+    const onChanged = renderScreen(fyrds());
     await vi.waitFor(() => expect(api.getPersonas).toHaveBeenCalled());
     await openNew();
     await userEvent.type(box(), "Ship the docs{Shift>}{Enter}{/Shift}Then tidy up{Enter}");
@@ -149,7 +149,7 @@ describe("new controller", () => {
 
   it('Send at the cap shows the server\'s "N/cap sessions live" text in the thread pane and keeps the text', async () => {
     vi.mocked(api.launchController).mockRejectedValue(Object.assign(new Error("20/20 sessions live"), { status: 409 }));
-    renderScreen(swarms());
+    renderScreen(fyrds());
     await openNew();
     await userEvent.type(box(), "One more{Enter}");
     const thread = screen.getByRole("region", { name: "Conversation" });
@@ -162,11 +162,11 @@ describe("new controller", () => {
   it("opens the new controller's session once a poll lists it", async () => {
     vi.mocked(api.launchController).mockResolvedValue({ pendingId: "launch_x", name: "controller-2612011500" });
     const onChanged = vi.fn();
-    const { rerender } = render(<Routed state={swarms()} onChanged={onChanged} />);
+    const { rerender } = render(<Routed state={fyrds()} onChanged={onChanged} />);
     await openNew();
     await userEvent.type(box(), "Ship it{Enter}");
     await screen.findByText(/it opens here when it's ready/);
-    const next = swarms();
+    const next = fyrds();
     rerender(<Routed state={{ ...next, sessions: [...next.sessions, session({ id: "session_new", title: "controller-2612011500", role: "controller" })] }} onChanged={onChanged} />);
     await vi.waitFor(() => expect(window.location.hash).toBe("#/sessions/session_new"));
     expect(await screen.findByRole("heading", { name: "controller-2612011500" })).toBeInTheDocument();
@@ -175,7 +175,7 @@ describe("new controller", () => {
   it("opens the launch's own session, by id, not another session renamed to the launch's name", async () => {
     vi.mocked(api.launchController).mockResolvedValue({ pendingId: "launch_x", name: "controller-2612011500" });
     const onChanged = vi.fn();
-    const base = swarms();
+    const base = fyrds();
     // An older session the owner renamed to what the launch will be called.
     const renamed = session({ id: "session_old", title: "controller-2612011500", role: "controller" });
     const { rerender } = render(<Routed state={{ ...base, sessions: [...base.sessions, renamed] }} onChanged={onChanged} />);
@@ -195,18 +195,18 @@ describe("new controller", () => {
     vi.mocked(api.launchController).mockResolvedValue({ pendingId: "launch_x", name: "controller-2612011500" });
     vi.mocked(api.dismissLaunch).mockResolvedValue(undefined);
     const onChanged = vi.fn();
-    const { rerender } = render(<Routed state={swarms()} onChanged={onChanged} />);
+    const { rerender } = render(<Routed state={fyrds()} onChanged={onChanged} />);
     await openNew();
     await userEvent.type(box(), "Ship it{Enter}");
     const thread = screen.getByRole("region", { name: "Conversation" });
     await within(thread).findByText("Starting");
     const failed = launch({ pendingId: "launch_x", error: "The claude CLI is not installed or not on PATH." });
-    rerender(<Routed state={swarms({ launches: [failed] })} onChanged={onChanged} />);
+    rerender(<Routed state={fyrds({ launches: [failed] })} onChanged={onChanged} />);
     expect(await within(thread).findByText("Failed")).toBeInTheDocument();
     expect(within(thread).getByRole("alert")).toHaveTextContent("didn't start: The claude CLI is not installed");
     await userEvent.click(screen.getByRole("button", { name: "Dismiss controller-2612011500" }));
     // The poll after the dismiss no longer lists the launch.
-    rerender(<Routed state={swarms()} onChanged={onChanged} />);
+    rerender(<Routed state={fyrds()} onChanged={onChanged} />);
     expect(await within(thread).findByText("Not started")).toBeInTheDocument();
     expect(within(thread).queryByText(/it opens here when it's ready/)).not.toBeInTheDocument();
     expect(within(thread).queryByRole("alert")).not.toBeInTheDocument();
@@ -215,19 +215,19 @@ describe("new controller", () => {
   it("a launch dropped without a session (dismissed elsewhere) stops showing as starting", async () => {
     vi.mocked(api.launchController).mockResolvedValue({ pendingId: "launch_x", name: "controller-2612011500" });
     const onChanged = vi.fn();
-    const { rerender } = render(<Routed state={swarms()} onChanged={onChanged} />);
+    const { rerender } = render(<Routed state={fyrds()} onChanged={onChanged} />);
     await openNew();
     await userEvent.type(box(), "Ship it{Enter}");
     const thread = screen.getByRole("region", { name: "Conversation" });
-    rerender(<Routed state={swarms({ launches: [launch({ pendingId: "launch_x" })] })} onChanged={onChanged} />);
+    rerender(<Routed state={fyrds({ launches: [launch({ pendingId: "launch_x" })] })} onChanged={onChanged} />);
     await within(thread).findByText("Starting");
-    rerender(<Routed state={swarms()} onChanged={onChanged} />);
+    rerender(<Routed state={fyrds()} onChanged={onChanged} />);
     expect(await within(thread).findByText("Not started")).toBeInTheDocument();
     expect(within(thread).queryByText(/it opens here when it's ready/)).not.toBeInTheDocument();
   });
 
   it("a launch from the server shows as starting until its session is listed", () => {
-    renderScreen(swarms({ launches: [launch()] }));
+    renderScreen(fyrds({ launches: [launch()] }));
     const list = screen.getByRole("list", { name: "Starting controllers" });
     expect(list).toHaveTextContent("controller-2612011500");
     expect(list).toHaveTextContent("starting…");
@@ -236,7 +236,7 @@ describe("new controller", () => {
 
   it("a finished launch whose session never listed can still be dismissed", async () => {
     vi.mocked(api.dismissLaunch).mockResolvedValue(undefined);
-    renderScreen(swarms({ launches: [launch({ sessionId: "session_gone", done: true })] }));
+    renderScreen(fyrds({ launches: [launch({ sessionId: "session_gone", done: true })] }));
     const list = screen.getByRole("list", { name: "Starting controllers" });
     await userEvent.click(within(list).getByRole("button", { name: "Dismiss controller-2612011500" }));
     expect(api.dismissLaunch).toHaveBeenCalledWith("launch_1");
@@ -244,7 +244,7 @@ describe("new controller", () => {
 
   it("a failed launch row shows its error and can be dismissed", async () => {
     vi.mocked(api.dismissLaunch).mockResolvedValue(undefined);
-    const onChanged = renderScreen(swarms({ launches: [launch({ error: "The claude CLI is not installed or not on PATH." })] }));
+    const onChanged = renderScreen(fyrds({ launches: [launch({ error: "The claude CLI is not installed or not on PATH." })] }));
     const list = screen.getByRole("list", { name: "Starting controllers" });
     expect(within(list).getByRole("alert")).toHaveTextContent("The claude CLI is not installed or not on PATH.");
     expect(list).not.toHaveTextContent("starting…");
@@ -254,12 +254,12 @@ describe("new controller", () => {
   });
 });
 
-describe("swarms", () => {
+describe("fyrds", () => {
   it("children are indented under their controller; selecting a child opens its thread", async () => {
-    renderScreen(swarms());
-    const swarm = screen.getByRole("region", { name: "controller-2612011430 swarm" });
-    const children = within(swarm).getByRole("list", { name: "controller-2612011430 sessions" });
-    expect(children).toHaveClass("swarm-children");
+    renderScreen(fyrds());
+    const fyrd = screen.getByRole("region", { name: "controller-2612011430 fyrd" });
+    const children = within(fyrd).getByRole("list", { name: "controller-2612011430 sessions" });
+    expect(children).toHaveClass("fyrd-children");
     const titles = within(children).getAllByRole("button").filter((b) => b.className.includes("row-btn")).map((b) => b.textContent);
     expect(titles).toEqual(["builder-a1", "validator-a1"]);
     await userEvent.click(rowButton("validator-a1"));
@@ -271,56 +271,56 @@ describe("swarms", () => {
   });
 
   it("a collapsed controller shows its child count and a needs-input marker from a child", async () => {
-    renderScreen(swarms({ questions: [question({ sessionId: "r2", sessionTitle: "reviewer-b1" })] }));
-    const swarm = screen.getByRole("region", { name: "controller-2612010915 swarm" });
+    renderScreen(fyrds({ questions: [question({ sessionId: "r2", sessionTitle: "reviewer-b1" })] }));
+    const fyrd = screen.getByRole("region", { name: "controller-2612010915 fyrd" });
     // Open, the marker is on the child that asks.
     expect(within(rowButton("reviewer-b1")).getByRole("img", { name: "Needs your input" })).toBeInTheDocument();
     expect(within(rowButton("controller-2612010915")).queryByRole("img", { name: "Needs your input" })).not.toBeInTheDocument();
-    await userEvent.click(within(swarm).getByRole("button", { name: "Collapse controller-2612010915", expanded: true }));
+    await userEvent.click(within(fyrd).getByRole("button", { name: "Collapse controller-2612010915", expanded: true }));
     expect(screen.queryByText("reviewer-b1")).not.toBeInTheDocument();
     const ctl = rowButton("controller-2612010915");
     expect(within(ctl).getByLabelText("1 session")).toHaveTextContent("(1)");
     expect(within(ctl).getByRole("img", { name: "Needs your input" })).toBeInTheDocument();
-    expect(JSON.parse(localStorage.getItem("fyrd.swarms.collapsed") ?? "[]")).toEqual(["c2"]);
+    expect(JSON.parse(localStorage.getItem("fyrd.fyrds.collapsed") ?? "[]")).toEqual(["c2"]);
   });
 
-  it("restores collapsed swarms from storage", () => {
-    localStorage.setItem("fyrd.swarms.collapsed", JSON.stringify(["c1"]));
-    renderScreen(swarms());
+  it("restores collapsed fyrds from storage", () => {
+    localStorage.setItem("fyrd.fyrds.collapsed", JSON.stringify(["c1"]));
+    renderScreen(fyrds());
     expect(screen.queryByText("builder-a1")).not.toBeInTheDocument();
     expect(screen.getByText("reviewer-b1")).toBeInTheDocument();
   });
 
   it("controllers default to the most recent first; needing input marks a row but doesn't move it", () => {
-    renderScreen(swarms());
-    expect(swarmOrder()).toEqual(["controller-2612011430 swarm", "controller-2612010915 swarm"]);
+    renderScreen(fyrds());
+    expect(fyrdOrder()).toEqual(["controller-2612011430 fyrd", "controller-2612010915 fyrd"]);
     cleanup();
-    renderScreen(swarms({ notifications: [{ id: "r2:1", sessionId: "r2", sessionTitle: "reviewer-b1", headline: "Which?", text: null, at: "2026-12-01T00:00:00Z" }] }));
-    expect(swarmOrder()).toEqual(["controller-2612011430 swarm", "controller-2612010915 swarm"]);
+    renderScreen(fyrds({ notifications: [{ id: "r2:1", sessionId: "r2", sessionTitle: "reviewer-b1", headline: "Which?", text: null, at: "2026-12-01T00:00:00Z" }] }));
+    expect(fyrdOrder()).toEqual(["controller-2612011430 fyrd", "controller-2612010915 fyrd"]);
     expect(within(rowButton("reviewer-b1")).getByRole("img", { name: "Needs your input" })).toBeInTheDocument();
   });
 
   it("controller subtitle is its launch summary", () => {
-    renderScreen(swarms());
+    renderScreen(fyrds());
     expect(within(rowButton("controller-2612011430")).getByText("rework session mgmt")).toBeInTheDocument();
     expect(within(rowButton("controller-2612010915")).getByText("fix dbt lint")).toBeInTheDocument();
   });
 
-  it("Standing and Unassigned groups render below the swarms", () => {
-    renderScreen(swarms());
+  it("Standing and Unassigned groups render below the fyrds", () => {
+    renderScreen(fyrds());
     const standing = screen.getByRole("region", { name: "Standing sessions" });
     const unassigned = screen.getByRole("region", { name: "Unassigned sessions" });
     expect(within(standing).getByText("tuner")).toBeInTheDocument();
     expect(within(unassigned).getByText("builder-old")).toBeInTheDocument();
-    const lastSwarm = screen.getByRole("region", { name: "controller-2612010915 swarm" });
-    expect(before(lastSwarm, standing)).toBe(true);
+    const lastFyrd = screen.getByRole("region", { name: "controller-2612010915 fyrd" });
+    expect(before(lastFyrd, standing)).toBe(true);
     expect(before(standing, unassigned)).toBe(true);
     expect(screen.queryByRole("region", { name: /Builder sessions|Validator sessions/ })).not.toBeInTheDocument();
   });
 
   it("archiving a controller asks for confirmation naming the child count, then archives", async () => {
     vi.mocked(api.archiveSession).mockResolvedValue(undefined);
-    const onChanged = renderScreen(swarms());
+    const onChanged = renderScreen(fyrds());
     await userEvent.click(screen.getByRole("button", { name: "Archive controller-2612011430" }));
     expect(api.archiveSession).not.toHaveBeenCalled();
     expect(screen.getByText("This archives the controller and its 2 sessions on claude.ai and removes them from this list.")).toBeInTheDocument();
@@ -334,7 +334,7 @@ describe("swarms", () => {
 
   it("a controller can be renamed like any session", async () => {
     vi.mocked(api.renameSession).mockResolvedValue(undefined);
-    const onChanged = renderScreen(swarms());
+    const onChanged = renderScreen(fyrds());
     await userEvent.click(screen.getByRole("button", { name: "Rename controller-2612011430" }));
     const name = screen.getByLabelText("Session name");
     expect(name).toHaveValue("controller-2612011430");
@@ -345,7 +345,7 @@ describe("swarms", () => {
   });
 
   it("search keeps a controller whose child matches, with only the matching children", async () => {
-    renderScreen(swarms());
+    renderScreen(fyrds());
     await userEvent.type(screen.getByLabelText("Search sessions"), "validator");
     expect(rowButton("controller-2612011430")).toBeInTheDocument();
     expect(screen.getByText("validator-a1")).toBeInTheDocument();
@@ -376,44 +376,44 @@ describe("reordering", () => {
 
   it("applies the saved order; a session it doesn't hold goes on top of its group", async () => {
     vi.mocked(api.getSessionOrder).mockResolvedValue({ sessions: ["c2", "r2", "c1", "v1"], groups: ["builder"] });
-    renderScreen(swarms());
-    await vi.waitFor(() => expect(swarmOrder()).toEqual(["controller-2612010915 swarm", "controller-2612011430 swarm"]));
+    renderScreen(fyrds());
+    await vi.waitFor(() => expect(fyrdOrder()).toEqual(["controller-2612010915 fyrd", "controller-2612011430 fyrd"]));
     // builder-a1 has no saved place: it goes first.
     expect(childOrder("controller-2612011430")).toEqual(["builder-a1", "validator-a1"]);
   });
 
-  it("Move up on a controller moves its whole swarm and saves the order, keeping the stored groups", async () => {
+  it("Move up on a controller moves its whole fyrd and saves the order, keeping the stored groups", async () => {
     vi.mocked(api.getSessionOrder).mockResolvedValue({ sessions: [], groups: ["builder"] });
-    renderScreen(swarms());
+    renderScreen(fyrds());
     await vi.waitFor(() => expect(api.getSessionOrder).toHaveBeenCalled());
     expect(screen.getByRole("button", { name: "Move controller-2612011430 up" })).toBeDisabled();
     await userEvent.click(screen.getByRole("button", { name: "Move controller-2612010915 up" }));
-    expect(swarmOrder()).toEqual(["controller-2612010915 swarm", "controller-2612011430 swarm"]);
+    expect(fyrdOrder()).toEqual(["controller-2612010915 fyrd", "controller-2612011430 fyrd"]);
     expect(api.saveSessionOrder).toHaveBeenCalledWith({ sessions: ["c2", "r2", "c1", "b1", "v1", "t", "o"], groups: ["builder"] });
     expect(childOrder("controller-2612010915")).toEqual(["reviewer-b1"]);
   });
 
   it("Move down on a child moves it within its own controller only", async () => {
-    renderScreen(swarms());
+    renderScreen(fyrds());
     expect(screen.getByRole("button", { name: "Move validator-a1 down" })).toBeDisabled();
     await userEvent.click(screen.getByRole("button", { name: "Move builder-a1 down" }));
     expect(childOrder("controller-2612011430")).toEqual(["validator-a1", "builder-a1"]);
     expect(api.saveSessionOrder).toHaveBeenCalledWith({ sessions: ["c1", "v1", "b1", "c2", "r2", "t", "o"], groups: [] });
   });
 
-  it("dragging a controller onto another moves its swarm; a child onto a sibling reorders the swarm", async () => {
-    renderScreen(swarms());
+  it("dragging a controller onto another moves its fyrd; a child onto a sibling reorders the fyrd", async () => {
+    renderScreen(fyrds());
     await vi.waitFor(() => expect(api.getSessionOrder).toHaveBeenCalled());
     expect(rowItem("c2")).toHaveAttribute("draggable", "true");
     expect(drag("c2", "c1")).toBe(true);
-    expect(swarmOrder()).toEqual(["controller-2612010915 swarm", "controller-2612011430 swarm"]);
+    expect(fyrdOrder()).toEqual(["controller-2612010915 fyrd", "controller-2612011430 fyrd"]);
     expect(drag("b1", "v1")).toBe(true);
     expect(childOrder("controller-2612011430")).toEqual(["validator-a1", "builder-a1"]);
     await vi.waitFor(() => expect(api.saveSessionOrder).toHaveBeenCalledTimes(2));
   });
 
-  it("refuses a drop across swarms or groups, and marks the refused target", async () => {
-    renderScreen(swarms());
+  it("refuses a drop across fyrds or groups, and marks the refused target", async () => {
+    renderScreen(fyrds());
     const data = { effectAllowed: "", dropEffect: "", setData: () => {}, getData: () => "" };
     fireEvent.dragStart(rowItem("b1"), { dataTransfer: data });
     expect(fireEvent.dragOver(rowItem("r2"), { dataTransfer: data })).toBe(true);
@@ -430,7 +430,7 @@ describe("reordering", () => {
   });
 
   it("a valid target is marked while dragged over", () => {
-    renderScreen(swarms());
+    renderScreen(fyrds());
     const data = { effectAllowed: "", dropEffect: "", setData: () => {}, getData: () => "" };
     fireEvent.dragStart(rowItem("c2"), { dataTransfer: data });
     expect(rowItem("c2")).toHaveClass("dragging");
@@ -443,7 +443,7 @@ describe("reordering", () => {
   });
 
   it("while a search is active nothing can be reordered", async () => {
-    renderScreen(swarms());
+    renderScreen(fyrds());
     await userEvent.type(screen.getByLabelText("Search sessions"), "a1");
     expect(screen.queryByRole("button", { name: /^Move / })).not.toBeInTheDocument();
     expect(rowItem("c1")).toHaveAttribute("draggable", "false");
@@ -452,7 +452,7 @@ describe("reordering", () => {
   });
 
   it("the New controller row and launch rows can't be dragged", () => {
-    renderScreen(swarms({ launches: [launch()] }));
+    renderScreen(fyrds({ launches: [launch()] }));
     const newRow = rowButton("New controller").closest("li")!;
     expect(newRow).not.toHaveAttribute("draggable", "true");
     const starting = within(screen.getByRole("list", { name: "Starting controllers" })).getByRole("listitem");
@@ -463,7 +463,7 @@ describe("reordering", () => {
   it("rapid moves save one at a time, and the last save is the final order", async () => {
     const saves: { resolve: () => void }[] = [];
     vi.mocked(api.saveSessionOrder).mockImplementation((o) => new Promise((resolve) => saves.push({ resolve: () => resolve(o as never) })));
-    renderScreen(swarms());
+    renderScreen(fyrds());
     await vi.waitFor(() => expect(api.getSessionOrder).toHaveBeenCalled());
     await userEvent.click(screen.getByRole("button", { name: "Move builder-a1 down" }));
     await userEvent.click(screen.getByRole("button", { name: "Move controller-2612010915 up" }));
@@ -482,7 +482,7 @@ describe("reordering", () => {
   it("a move before the saved order has loaded waits for it, keeping its groups", async () => {
     let loaded!: (o: { sessions: string[]; groups: string[] }) => void;
     vi.mocked(api.getSessionOrder).mockImplementation(() => new Promise((r) => { loaded = r; }));
-    renderScreen(swarms());
+    renderScreen(fyrds());
     await userEvent.click(screen.getByRole("button", { name: "Move builder-a1 down" }));
     expect(api.saveSessionOrder).not.toHaveBeenCalled();
     await act(async () => loaded({ sessions: [], groups: ["builder"] }));
@@ -493,14 +493,14 @@ describe("reordering", () => {
 
   it("when the saved order can't be read, a move saves the sessions only, never empty groups", async () => {
     vi.mocked(api.getSessionOrder).mockRejectedValue(new Error("offline"));
-    renderScreen(swarms());
+    renderScreen(fyrds());
     await vi.waitFor(() => expect(api.getSessionOrder).toHaveBeenCalled());
     await userEvent.click(screen.getByRole("button", { name: "Move builder-a1 down" }));
     await vi.waitFor(() => expect(api.saveSessionOrder).toHaveBeenCalledWith({ sessions: ["c1", "v1", "b1", "c2", "r2", "t", "o"] }));
   });
 
   it("moving onto a row's own children doesn't clear its drop mark", () => {
-    renderScreen(swarms());
+    renderScreen(fyrds());
     const data = { effectAllowed: "", dropEffect: "", setData: () => {}, getData: () => "" };
     fireEvent.dragStart(rowItem("c2"), { dataTransfer: data });
     fireEvent.dragOver(rowItem("c1"), { dataTransfer: data });
@@ -514,10 +514,10 @@ describe("reordering", () => {
 
   it("a drag ends when the dragged session leaves the list", () => {
     const onChanged = vi.fn();
-    const { rerender } = render(<Routed state={swarms()} onChanged={onChanged} />);
+    const { rerender } = render(<Routed state={fyrds()} onChanged={onChanged} />);
     const data = { effectAllowed: "", dropEffect: "", setData: () => {}, getData: () => "" };
     fireEvent.dragStart(rowItem("c2"), { dataTransfer: data });
-    const base = swarms();
+    const base = fyrds();
     rerender(<Routed state={{ ...base, sessions: base.sessions.filter((s) => s.id !== "c2" && s.id !== "r2") }} onChanged={onChanged} />);
     fireEvent.dragOver(rowItem("c1"), { dataTransfer: data });
     expect(rowItem("c1")).not.toHaveClass("drop-refused");
@@ -526,7 +526,7 @@ describe("reordering", () => {
 
   it("a save that fails shows the error", async () => {
     vi.mocked(api.saveSessionOrder).mockRejectedValue(new Error("disk full"));
-    renderScreen(swarms());
+    renderScreen(fyrds());
     await userEvent.click(screen.getByRole("button", { name: "Move controller-2612010915 up" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("disk full");
   });

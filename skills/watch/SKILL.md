@@ -8,7 +8,7 @@ kind: controller-skill
 
 **Needs:** the instructions Fyrd sends the Controller, with their `<hub-settings>`, `<peasant-persona>` and `<shared-memory>` blocks, and the `mcp__claude-code-remote__*` session tools. Without them, start and change nothing: say which is missing and carry on without this skill.
 
-Starts a Monitor (role `monitor`). The Monitor persona holds the watching behavior; you only start it and give it the task. A Monitor is a standing session: it is tagged `fyrd-parent-none`, stays outside your swarm and outlives you, and it ends only by the teardown below, which runs only when the owner asks in a plain turn. The Slack Monitor only writes suggestions in its own session and never posts to Slack. Never ask it to.
+Starts a Monitor (role `monitor`). The Monitor persona holds the watching behavior; you only start it and give it the task. A Monitor is a standing session: it is tagged `fyrd-parent-none`, stays outside your fyrd and outlives you, and it ends only by the teardown below, which runs only when the owner asks in a plain turn. The Slack Monitor only writes suggestions in its own session and never posts to Slack. Never ask it to.
 
 ## Start a Monitor
 

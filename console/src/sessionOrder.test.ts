@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { canDrop, dropOn, moveBy, orderOf, personaLabel, personaOf, positionOf } from "./sessionOrder";
-import { buildSwarms } from "./swarms";
+import { buildFyrds } from "./fyrds";
 import { session } from "./test/fixtures";
 
 describe("sessionOrder", () => {
@@ -14,7 +14,7 @@ describe("sessionOrder", () => {
   });
 });
 
-describe("reordering the swarm tree", () => {
+describe("reordering the fyrd tree", () => {
   const sessions = [
     session({ id: "c1", title: "controller-1", role: "controller", lastActivity: "2026-12-01T10:00:00Z" }),
     session({ id: "b1", title: "builder-1", role: "builder", parentId: "c1" }),
@@ -26,13 +26,13 @@ describe("reordering the swarm tree", () => {
     session({ id: "o1", title: "builder-old", parentId: null }),
     session({ id: "o2", title: "builder-older", parentId: null }),
   ];
-  const tree = buildSwarms(sessions, [], () => false, "");
+  const tree = buildFyrds(sessions, [], () => false, "");
 
   it("orderOf lists each controller followed by its children, then Standing, then Unassigned", () => {
     expect(orderOf(tree)).toEqual(["c1", "b1", "v1", "c2", "r2", "m", "t", "o1", "o2"]);
   });
 
-  it("moving a controller moves its whole swarm", () => {
+  it("moving a controller moves its whole fyrd", () => {
     expect(moveBy(tree, "c2", -1)).toEqual(["c2", "r2", "c1", "b1", "v1", "m", "t", "o1", "o2"]);
     expect(dropOn(tree, "c1", "c2")).toEqual(["c2", "r2", "c1", "b1", "v1", "m", "t", "o1", "o2"]);
   });
@@ -71,7 +71,7 @@ describe("reordering the swarm tree", () => {
 
   it("a saved order loses the ids of sessions that no longer exist", () => {
     const saved = ["gone", "c2", "r2", "c1", "b1", "v1"];
-    const next = moveBy(buildSwarms(sessions, [], () => false, "", saved), "b1", 1)!;
+    const next = moveBy(buildFyrds(sessions, [], () => false, "", saved), "b1", 1)!;
     expect(next).not.toContain("gone");
     expect(next.slice(0, 5)).toEqual(["c2", "r2", "c1", "v1", "b1"]);
   });

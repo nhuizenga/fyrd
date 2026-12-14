@@ -8,7 +8,7 @@ kind: controller-skill
 
 **Needs:** the instructions Fyrd sends the Controller, with their `<hub-settings>`, `<peasant-persona>` and `<shared-memory>` blocks, and the `mcp__claude-code-remote__*` session tools. Without them, start and change nothing: say which is missing and carry on without this skill.
 
-Starts the Tuner (role `tuner`) and sends it manual runs. The Tuner persona holds the reviewing behavior: it sets up its own daily scheduled task (01:00 Pacific) and records its proposals in a private claude.ai artifact, `Tuner proposals`, never in a public issue. You only start it, give it links and tear it down. There is at most one live Tuner, hub-wide; never start a second one while one is live, whichever controller started it. The Tuner is a standing session: it is tagged `fyrd-parent-none`, stays outside every swarm, and ends only by the teardown below, which runs only when the owner asks in a plain turn.
+Starts the Tuner (role `tuner`) and sends it manual runs. The Tuner persona holds the reviewing behavior: it sets up its own daily scheduled task (01:00 Pacific) and records its proposals in a private claude.ai artifact, `Tuner proposals`, never in a public issue. You only start it, give it links and tear it down. There is at most one live Tuner, hub-wide; never start a second one while one is live, whichever controller started it. The Tuner is a standing session: it is tagged `fyrd-parent-none`, stays outside every fyrd, and ends only by the teardown below, which runs only when the owner asks in a plain turn.
 
 ## Start the Tuner
 

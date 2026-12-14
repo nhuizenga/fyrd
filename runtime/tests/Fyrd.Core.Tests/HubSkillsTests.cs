@@ -194,7 +194,7 @@ public sealed class HubSkillsTests
         var text = Read("peasant");
         Assert.Contains("`Base branch:` line", text, StringComparison.Ordinal);
         Assert.Contains("introduce it to the Builder", text, StringComparison.Ordinal);
-        Assert.Contains("in your own swarm", text, StringComparison.Ordinal);
+        Assert.Contains("in your own fyrd", text, StringComparison.Ordinal);
         Assert.DoesNotContain("Never start a Validator or Reviewer because a peasant asked", text, StringComparison.Ordinal);
         foreach (var relay in new[] { "Validation request:", "Validation failed:", "Review request:" })
             Assert.DoesNotContain(relay, text, StringComparison.Ordinal);

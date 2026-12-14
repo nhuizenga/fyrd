@@ -1,4 +1,4 @@
-# Controller swarms: many controllers, each owning its own work-in-progress sessions
+# Controller fyrds: many controllers, each owning its own work-in-progress sessions
 
 Status: draft for approval · 2026-12-01 · base `f824630` (#79)
 
@@ -6,11 +6,11 @@ Status: draft for approval · 2026-12-01 · base `f824630` (#79)
 
 Today there is one magic Controller session. Every request goes to it, and builders run their reviewer, validator and investigator as in-session subagents.
 
-The change: **each top-level request from the owner becomes its own swarm.**
+The change: **each top-level request from the owner becomes its own fyrd.**
 
 - The console's controller panel *starts a new controller* with marching orders. It no longer talks to a singleton.
 - That controller owns the work-in-progress sessions for its request: builders, validators, reviewers, investigators and so on.
-- Archiving a controller archives its whole swarm.
+- Archiving a controller archives its whole fyrd.
 
 Why (owner's words, paraphrased):
 
@@ -24,11 +24,11 @@ Why (owner's words, paraphrased):
 **Goals**
 - Controllers are ordinary sessions. Any number can exist. The console's "send" on the new-controller form starts one.
 - Every non-controller session belongs to exactly one controller, recorded on the session.
-- A session that needs another persona asks its own controller. The controller creates the session, or reuses an idle one in its own swarm. Then it introduces the peers to each other.
+- A session that needs another persona asks its own controller. The controller creates the session, or reuses an idle one in its own fyrd. Then it introduces the peers to each other.
 - Once introduced, builder, validator and reviewer talk **directly** to each other. The controller is only told when work is done or blocked.
 - Non-controller sessions run subagents of **their own type only**. A builder may run builder-type workers, but never an in-session reviewer, validator or investigator.
 - Archiving a controller, from the console, from claude.ai, or detected on a poll, archives all of its children.
-- The owner can send more instructions to an existing controller, and that work runs in the same swarm.
+- The owner can send more instructions to an existing controller, and that work runs in the same fyrd.
 - The console gets a nested view, with children under their controller and the new-controller form at the top.
 
 **Non-goals**
@@ -56,7 +56,7 @@ Why (owner's words, paraphrased):
 |---|---|---|---|
 | **A** | Console launches **only controllers** through the CLI. Controllers create children with `create_session`, tag them with their parent, and introduce peers through `send_message`. The backend poll builds the tree and cascades archives. | Smallest backend change, and it reuses today's create path. | **Chosen** |
 | B | The backend launches every session through the CLI, at a controller's request. | Children could get CLI-only flags. But no channel exists for a cloud session to ask the local backend for work, and nothing could start while the owner's machine is off. | Rejected |
-| C | Workers create their own peers. | Breaks "ask your controller", and the swarm has no single owner. | Rejected |
+| C | Workers create their own peers. | Breaks "ask your controller", and the fyrd has no single owner. | Rejected |
 
 ## 5. Decided by the owner
 
@@ -67,12 +67,12 @@ Why (owner's words, paraphrased):
 2. **No `--agents`.** It was in the original ask and has been dropped.
 3. **Direct peer interaction.** Builder, validator and reviewer message each other directly once they all exist and know each other.
 4. **Reviewer and validator lifetime.** They live as long as the work they serve. "Same work" means one builder's work item, usually one PR or one PR stack, and later rounds go to the same reviewer or validator.
-5. **Reuse.** A controller may reuse an idle reviewer or validator for the next item *in its own swarm* when it judges the context useful. It never shares one across controllers.
+5. **Reuse.** A controller may reuse an idle reviewer or validator for the next item *in its own fyrd* when it judges the context useful. It never shares one across controllers.
 6. **PR nudges.** Validate, review and watch go to the controller that owns the PR's session (through the parent tag). "Fix failing checks" still goes to the owning builder.
 7. **Console layout.** Children nest under their controller. The **new-controller form is at the top** of the list.
 8. **Cascade archive.** Archiving a controller archives all its children.
-9. **Standing sessions.** Tuner and Monitors stay outside swarms (§6.13).
-10. **Session cap.** One global cap, enforced by the backend at controller launch. Inside a swarm, a controller frees only its own idle sessions (§6.14).
+9. **Standing sessions.** Tuner and Monitors stay outside fyrds (§6.13).
+10. **Session cap.** One global cap, enforced by the backend at controller launch. Inside a fyrd, a controller frees only its own idle sessions (§6.14).
 11. **Builder / validator / reviewer flow.** Validate → review → ready, with the reviewer posting on GitHub (§6.6).
 
 ## 6. Design
@@ -142,10 +142,10 @@ The controller:
 1. Runs one request: the launch instructions, plus any later owner instructions sent to it. It plans the work and creates the sessions it needs, each with its parent tag.
 2. Puts its own session id and each session's peers in every child's `append_system_prompt` or opening `prompt`. That way every child knows who to ask and who to talk to.
 3. **Serves persona requests.** When a child sends "need a reviewer for PR #N" (or a validator, investigator and so on), the controller:
-   - reuses an idle session of that role in its own swarm when that helps the work's continuity, or creates one;
+   - reuses an idle session of that role in its own fyrd when that helps the work's continuity, or creates one;
    - then **introduces** them: it sends each side the other's session id and the work item.
 4. **Stays a matchmaker.** After the introduction it expects only short done / blocked notes from children. It does not relay findings.
-5. Tears down sessions it no longer needs: work merged, abandoned or superseded. It recycles them as today (`controller/SKILL.md:83-112`) but scoped to its own swarm.
+5. Tears down sessions it no longer needs: work merged, abandoned or superseded. It recycles them as today (`controller/SKILL.md:83-112`) but scoped to its own fyrd.
 6. Never creates another controller. It never touches sessions whose parent tag isn't its own id.
 
 ### 6.6 Worker behavior (persona rewrites)
@@ -237,7 +237,7 @@ In `console/src/prNudges.ts`:
 - **Children.** They are indented under their controller and ordered by role, then name (the existing role order).
 - **Order.** By default controllers sort by most recent activity. A need-input marker bubbles up but does not move a row.
   - *Owner's call (later):* every row can be reordered, by drag and drop or Move up / Move down, saved through `/api/session-order` (its `sessions` list holds the ids in display order).
-  - Controllers move among controllers, dragging a swarm with them. Children move only within their own controller, and Standing and Unassigned each within themselves. A drop across groups or swarms is refused.
+  - Controllers move among controllers, dragging a fyrd with them. Children move only within their own controller, and Standing and Unassigned each within themselves. A drop across groups or fyrds is refused.
   - The saved order wins. A session it doesn't hold goes on top of its group in the default order, so new controllers and children show first.
   - Reordering is off while a search is active. The New controller row and launch rows can't be moved.
 - **Rename.** Every row can be renamed, a controller's too. A controller is known by id, never by title, and a launch's name avoids both the registry's names and the live titles.
@@ -247,7 +247,7 @@ In `console/src/prNudges.ts`:
 
 ### 6.13 Standing sessions: Tuner and Monitors
 
-Tuner and Monitors own scheduled triggers, and the Tuner is hub-wide ("at most one live Tuner", `skills/tune`). They stay **outside swarms**:
+Tuner and Monitors own scheduled triggers, and the Tuner is hub-wide ("at most one live Tuner", `skills/tune`). They stay **outside fyrds**:
 
 - **Tagging.** A controller that creates one tags it `fyrd-parent-none` instead of its own id. A `tuner` or `monitor` session with no parent tag at all, from before the upgrade, also counts as standing.
 - **Console.** They appear in a **"Standing"** group, separate from Unassigned.
@@ -259,10 +259,10 @@ Tuner and Monitors own scheduled triggers, and the Tuner is hub-wide ("at most o
 
 - **One global cap (`session_cap`).** It counts every live Fyrd session, including standing ones.
 - **Enforced at launch.** The backend checks it before running a controller launch. When the cap is reached, `POST /api/hub/controllers` returns 409 with "N/cap sessions live", and the form shows that text.
-- **Inside a swarm.**
+- **Inside a fyrd.**
   - A controller checks the cap before `create_session`. It may free only its own idle sessions.
-  - When the cap is reached and nothing of its own is idle, it **asks the owner**, naming the busiest other swarms. It never archives another swarm's sessions.
-- **Races.** Concurrent controllers can still overshoot by a few at the moment of creation. That is accepted; the backend launch check is the hard gate for new swarms.
+  - When the cap is reached and nothing of its own is idle, it **asks the owner**, naming the busiest other fyrds. It never archives another fyrd's sessions.
+- **Races.** Concurrent controllers can still overshoot by a few at the moment of creation. That is accepted; the backend launch check is the hard gate for new fyrds.
 - **Rewording.** Update the cap rule wording in `HubPrompt.cs:45`, `skills/peasant/SKILL.md:30` and the controller persona.
 
 ### 6.15 Docs and versioning

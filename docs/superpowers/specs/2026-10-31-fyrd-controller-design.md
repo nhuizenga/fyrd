@@ -46,7 +46,7 @@ Anything else: the Controller interprets it as best it can and asks the owner wh
 
 ## 6. Sessions
 
-Superseded by `2026-12-01-controller-swarms-design.md`: many controllers, each owning its own sessions, replace the single Controller described here.
+Superseded by `2026-12-01-controller-fyrds-design.md`: many controllers, each owning its own sessions, replace the single Controller described here.
 
 ### Roles
 

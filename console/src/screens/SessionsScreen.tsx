@@ -24,7 +24,7 @@ import type { ControllerLaunch, HubCostView, HubSessionView, PullRequestStatus }
 import { lastSession, navigate, rememberSession, replaceRoute } from "../route";
 import { fullTime, relativeTime } from "../time";
 import { useTranscript } from "../useTranscript";
-import { buildSwarms, isController } from "../swarms";
+import { buildFyrds, isController } from "../fyrds";
 import { EMPTY_ORDER, canDrop, dropOn, moveBy, positionOf, type SessionOrder } from "../sessionOrder";
 import { MODEL_OPTIONS } from "../models";
 import type { ScreenProps } from "./ScreenProps";
@@ -40,7 +40,7 @@ const SIDE_MIN = 200;
 const SIDE_MAX = 560;
 const SIDE_DEFAULT = 280;
 /** Collapsed controller ids, plus "standing" and "unassigned" for those groups. */
-const COLLAPSED_KEY = "fyrd.swarms.collapsed";
+const COLLAPSED_KEY = "fyrd.fyrds.collapsed";
 const PAUSED_TEXT = "Sending is paused until midnight except for controllers";
 /**
  * The route id (`#/sessions/new`) of the New controller view: a session not started yet. Real session ids start with
@@ -249,7 +249,7 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const tree = buildSwarms(all, [...serverLaunches, ...sentLaunches.filter((x) => !serverLaunches.some((s) => s.pendingId === x.pendingId))], needsInput, search, order.sessions);
+  const tree = buildFyrds(all, [...serverLaunches, ...sentLaunches.filter((x) => !serverLaunches.some((s) => s.pendingId === x.pendingId))], needsInput, search, order.sessions);
   const q = search.trim();
   // Reordering works on what is shown, so it is off while a search hides sessions.
   const canReorder = q === "";
@@ -665,7 +665,7 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
 
   /**
    * Move up / Move down: the keyboard way to reorder a row within its group (a controller among the controllers, a
-   * child within its own swarm, Standing or Unassigned within itself). None while a search is active.
+   * child within its own fyrd, Standing or Unassigned within itself). None while a search is active.
    */
   const moveButtons = (s: HubSessionView) => {
     const at = canReorder ? positionOf(tree, s.id) : null;
@@ -723,7 +723,7 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
     >
       {opts.chevron && (
         <button
-          type="button" className="swarm-toggle" aria-expanded={opts.chevron.open}
+          type="button" className="fyrd-toggle" aria-expanded={opts.chevron.open}
           aria-label={`${opts.chevron.open ? "Collapse" : "Expand"} ${s.title}`} onClick={opts.chevron.onToggle}
         >
           <span aria-hidden="true">{opts.chevron.open ? "▾" : "▸"}</span>
@@ -736,7 +736,7 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
             <span className="session-row-title">{s.title}</span>
             {opts.marker && needsInputMark}
             {opts.chevron && !opts.chevron.open && opts.chevron.count > 0 && (
-              <span className="swarm-count" aria-label={`${opts.chevron.count} session${opts.chevron.count === 1 ? "" : "s"}`}>({opts.chevron.count})</span>
+              <span className="fyrd-count" aria-label={`${opts.chevron.count} session${opts.chevron.count === 1 ? "" : "s"}`}>({opts.chevron.count})</span>
             )}
           </span>
           {opts.subtitle && <span className="session-row-summary" title={opts.subtitle}>{opts.subtitle}</span>}
@@ -822,13 +822,13 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
                 <span className="status-icon" aria-hidden="true"><Icon svg={AddIcon} size="small" color="var(--a2-foreground-color-primary)" /></span>
                 <span className="session-row-text">
                   <span className="session-row-head"><span className="session-row-title">New controller</span></span>
-                  <span className="session-row-summary">Start a new swarm</span>
+                  <span className="session-row-summary">Start a new fyrd</span>
                 </span>
               </button>
             </li>
           </ul>
           <SearchField aria-label="Search sessions" placeholder="Search sessions" value={search} onChange={(e) => setSearch(e.target.value)} onClear={() => setSearch("")} />
-          {tree.starting.length + tree.swarms.length + tree.standing.length + tree.unassigned.length === 0 && (
+          {tree.starting.length + tree.fyrds.length + tree.standing.length + tree.unassigned.length === 0 && (
             <Text subdued size="small">{q ? "No sessions match that search." : "No sessions yet. Start one with New controller above."}</Text>
           )}
           {confirmArchive && (() => {
@@ -888,12 +888,12 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
                 ))}
               </ul>
             )}
-            {tree.swarms.map((sw) => {
+            {tree.fyrds.map((sw) => {
               const c = sw.controller;
               // A search shows the matching children even under a collapsed controller.
               const open = q !== "" || !collapsed.includes(c.id);
               return (
-                <section key={c.id} className="swarm" aria-label={`${c.title} swarm`}>
+                <section key={c.id} className="fyrd" aria-label={`${c.title} fyrd`}>
                   <ul className="session-list">
                     {row(c, (
                       <>
@@ -909,7 +909,7 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
                     })}
                   </ul>
                   {open && sw.children.length > 0 && (
-                    <ul className="session-list swarm-children" aria-label={`${c.title} sessions`}>
+                    <ul className="session-list fyrd-children" aria-label={`${c.title} sessions`}>
                       {sw.children.map(sessionRow)}
                     </ul>
                   )}

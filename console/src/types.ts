@@ -33,7 +33,7 @@ export interface HubSessionView {
   cost?: HubCostView | null;
   /** The controller that owns this session (its `fyrd-parent-<id>` tag). Null for a controller, a standing session and an orphan. */
   parentId: string | null;
-  /** A Tuner or Monitor kept outside every swarm (`fyrd-parent-none`, or a tuner/monitor with no parent tag). */
+  /** A Tuner or Monitor kept outside every fyrd (`fyrd-parent-none`, or a tuner/monitor with no parent tag). */
   standing: boolean;
   /** A controller's launch summary (the first line of its instructions; "" for a tag-only controller); null for other sessions. */
   summary?: string | null;
