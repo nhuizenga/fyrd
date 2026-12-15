@@ -14,9 +14,12 @@ public sealed record BranchLookupResult(IReadOnlyDictionary<string, IReadOnlyLis
 /// at most <see cref="MaxNames"/> names of at most <see cref="GitHubBranch.MaxLength"/> characters, <see cref="MaxRepos"/> repos
 /// and <see cref="MaxLookupsPerCall"/> uncached checks per call, with <see cref="MaxParallelPerCall"/> in flight per call and
 /// <see cref="MaxParallel"/> overall;
-/// the uncached checks are ordered name by name across all repos before the per-call cut, so a cut leaves the last names unchecked in
-/// every repo (reported incomplete) rather than skipping whole repos, and the console sends at most <see cref="MaxLookupsPerCall"/>
-/// divided by the repo count names per request so that a request is never cut;
+/// the uncached checks are ordered before the per-call cut: pairs never checked (no cache entry) first, then pairs whose entry
+/// expired, the longest expired first, and within a group name by name across all repos. So a cut leaves the last names unchecked in
+/// every repo (reported incomplete) rather than skipping whole repos, and a resend (the console resends after at least a minute,
+/// when the not-found entries have expired) goes on with the names not checked yet and then with the least recently checked,
+/// instead of checking the same first names again for ever. The console sends at most <see cref="MaxLookupsPerCall"/>
+/// divided by the repo count names per request so that a request is not cut at all;
 /// a pause on GitHub's rate limit (no calls until it lifts, at most <see cref="MaxPause"/>);
 /// and <see cref="TryAcquire"/>, a per-session call limit to check before any of that.
 /// A GitHub failure never throws out of <see cref="FindAsync"/>: the name is reported as unknown. The caller supplies the repos, from
@@ -77,12 +80,13 @@ public sealed class BranchLookup(IGitHub github, TimeProvider? time = null)
 
         var found = slugs.ToDictionary(r => r, _ => new List<string>(), StringComparer.Ordinal);
         var complete = true;
-        var todo = new List<(string Repo, string Name)>();
+        // Stale is when the pair's expired cache entry ran out; null when the pair was never checked (or its entry was dropped).
+        var todo = new List<(string Repo, string Name, DateTimeOffset? Stale)>();
         var now = _time.GetUtcNow();
         lock (_lock)
         {
             // Name by name across every repo (not repo by repo), so when the per-call cap cuts the list the unchecked names are
-            // the last ones in every repo, never whole repos left out; a resend then finds the checked ones cached.
+            // the last ones in every repo, never whole repos left out.
             foreach (var name in wanted)
                 foreach (var repo in slugs)
                 {
@@ -91,11 +95,18 @@ public sealed class BranchLookup(IGitHub github, TimeProvider? time = null)
                         if (hit.Exists is true) found[repo].Add(name);
                         else if (hit.Exists is null) complete = false;
                     }
-                    else todo.Add((repo, name));
+                    else todo.Add((repo, name, hit.Expires == default ? null : hit.Expires));
                 }
         }
 
-        if (todo.Count > MaxLookupsPerCall) { complete = false; todo = todo.Take(MaxLookupsPerCall).ToList(); }
+        if (todo.Count > MaxLookupsPerCall)
+        {
+            // A resend comes after the not-found entries expired, so cutting in name order would check the same first names again
+            // and never reach the rest. Never-checked pairs go first, then the least recently checked ones (the stable sort keeps
+            // the name-by-name order within a group).
+            complete = false;
+            todo = todo.OrderBy(t => t.Stale is null ? 0 : 1).ThenBy(t => t.Stale).Take(MaxLookupsPerCall).ToList();
+        }
         if (todo.Count > 0 && Paused(now)) { complete = false; todo.Clear(); }
         var perCall = new SemaphoreSlim(MaxParallelPerCall);
         var answers = await Task.WhenAll(todo.Select(async t =>

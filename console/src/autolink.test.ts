@@ -156,7 +156,57 @@ describe("trust boundary", () => {
   });
 });
 
+describe("numbers that read as hex commits", () => {
+  it.each(["1e10e10", "12e3e4e5", "1e100000", "0e1e2e3e4", "1e1e1e1e1"])("%s is a number, not a commit", (t) => {
+    expect(links(t)).toEqual([]);
+    expect(links(`see ${t} now`)).toEqual([]);
+    expect(refUrl(t, ONE, true)).toBeNull();
+    expect(branchCandidate(t, ONE)).toBeNull();
+  });
+  it.each(["1e10e1a", "1e1a2b3", "12e3e4f", "e1e2e3e4f", "a1e10e10"])("%s has a letter other than the exponent marks, so it still links", (t) => {
+    expect(links(t)).toEqual([[t, `${GH}/commit/${t}`]]);
+  });
+});
+
+describe("the colon rule (after `:` only a commit or a commit range links)", () => {
+  // Deleting the `continue` in splitText makes `ref:fyrd/foo-1` and `x:release-2` link as branches and `a:b/c-1`, `k:my-topic` candidates.
+  it.each(["ref:fyrd/foo-1", "x:release-2", "a:b/c-1", "k:my-topic"])("%s does not link as a branch", (t) => {
+    expect(links(t)).toEqual([]);
+  });
+  it.each(["a:b/c-1", "k:my-topic", "ref:team/topic-x"])("%s makes no candidate", (t) => {
+    const seen: string[][] = [];
+    remarkAutolink(ONE, (n) => seen.push(n))({ type: "root", children: [{ type: "paragraph", children: [{ type: "text", value: t }] }] } as never);
+    expect(seen).toEqual([]);
+  });
+  it("still links a commit after a colon, and a plain name without one is still a candidate", () => {
+    expect(links("sha:abc1234")).toEqual([["abc1234", `${GH}/commit/abc1234`]]);
+    const seen: string[][] = [];
+    remarkAutolink(ONE, (n) => seen.push(n))({ type: "root", children: [{ type: "paragraph", children: [{ type: "text", value: "k my-topic" }] }] } as never);
+    expect(seen).toEqual([["my-topic"]]);
+  });
+});
+
 describe("structure", () => {
+  it("links both halves of a commit range that is a whole inline code span, and nothing else in a span", () => {
+    const code = (value: string) => {
+      const t = { type: "root", children: [{ type: "paragraph", children: [{ type: "inlineCode", value }] }] };
+      remarkAutolink(ONE)(t as never);
+      return t.children[0].children as { type: string; url?: string; value?: string; children?: { type: string; value: string }[] }[];
+    };
+    expect(code("abc1234..def5678")).toEqual([
+      { type: "link", url: `${GH}/commit/abc1234`, children: [{ type: "inlineCode", value: "abc1234" }] },
+      { type: "inlineCode", value: ".." },
+      { type: "link", url: `${GH}/commit/def5678`, children: [{ type: "inlineCode", value: "def5678" }] },
+    ]);
+    expect(code("abc1234...def5678").map((n) => n.type)).toEqual(["link", "inlineCode", "link"]);
+    // A single hash in a span links as before.
+    expect(code("abc1234")).toEqual([{ type: "link", url: `${GH}/commit/abc1234`, children: [{ type: "inlineCode", value: "abc1234" }] }]);
+    // Not a range of two commits, or more than a range: the span stays as it is.
+    for (const v of ["abc1234..1234567", "git diff abc1234..def5678", "abc1234..x", "1e10e10..def5678"]) {
+      expect(code(v)).toEqual([{ type: "inlineCode", value: v }]);
+    }
+  });
+
   const tree = (children: unknown[]) => ({ type: "root", children: [{ type: "paragraph", children }] });
   it("never nests inside an existing link, code, image or link reference", () => {
     const t = tree([

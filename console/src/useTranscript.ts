@@ -61,20 +61,32 @@ export function clearTranscriptCache() {
 
 type State = Omit<Transcript, "hiddenCount" | "loadMore">;
 const empty: State = { items: [], progress: null, connected: false, fault: null };
+/** What a session shows before its stream has said anything: its cached conversation and last progress line. */
+const initialFor = (sessionId: string | null): State =>
+  sessionId ? { ...empty, items: cache.get(sessionId) ?? [], progress: lastProgress.get(sessionId) ?? null } : empty;
 
 /**
  * Follows a session's live transcript over Server-Sent Events. The server replays the whole transcript first,
  * then streams new items; EventSource reconnects on its own and resumes from the last `id:` it saw.
  */
 export function useTranscript(sessionId: string | null): Transcript {
-  const [transcript, setTranscript] = useState<State>(empty);
+  // `sid` is the session the state belongs to: the effect below swaps the state only after the render that sees a new `sessionId`,
+  // so until then another session's items must not be returned (a view keyed by session would otherwise read the previous
+  // session's messages in its first render, and offer their branch candidates to the new session).
+  const [held, setHeld] = useState<{ sid: string | null; state: State }>({ sid: sessionId, state: initialFor(sessionId) });
+  const transcript = held.sid === sessionId ? held.state : initialFor(sessionId);
+  const setTranscript = useCallback(
+    (update: State | ((t: State) => State)) =>
+      setHeld((h) => ({ sid: h.sid, state: typeof update === "function" ? update(h.state) : update })),
+    [],
+  );
   const [limit, setLimit] = useState(getItemLimit);
   const loadMore = useCallback(() => setLimit((l) => l + getItemLimit()), []);
 
   useEffect(() => {
     setLimit(getItemLimit());
     const cached = sessionId ? cache.get(sessionId) ?? [] : [];
-    setTranscript(sessionId ? { ...empty, items: cached, progress: lastProgress.get(sessionId) ?? null } : empty);
+    setHeld({ sid: sessionId, state: { ...initialFor(sessionId), items: cached } });
     if (!sessionId) return;
     // With a cached conversation, ask the server to resume after its newest event instead of replaying everything.
     const after = cached.reduce((max, i) => Math.max(max, i.seq), -1);
