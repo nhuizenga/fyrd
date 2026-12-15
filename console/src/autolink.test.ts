@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { branchCandidate, refUrl, refsForSession, remarkAutolink, type RepoRefs } from "./autolink";
+import { branchCandidate, pathLike, refUrl, refsForSession, remarkAutolink, type RepoRefs } from "./autolink";
 
 const ONE: RepoRefs = { repos: ["acme/sieve"], branches: ["fyrd/foo-1", "main", "release-2"], pullRequests: [] };
 const GH = "https://github.com/acme/sieve";
@@ -52,7 +52,7 @@ describe("#N pull request references", () => {
     expect(links("#7", { repos: ["acme/a", "acme/b"], branches: [], pullRequests: urls })).toEqual([["#7", "https://github.com/acme/a/pull/7"]]);
     expect(links("#7", { repos: ["acme/b", "acme/a"], branches: [], pullRequests: urls })).toEqual([["#7", "https://github.com/acme/b/pull/7"]]);
   });
-  it("with no session repos, the repo of the newest PR is the primary", () => {
+  it("with no session repos, the repo of the last listed PR is the primary", () => {
     const refs: RepoRefs = { repos: [], branches: [], pullRequests: ["https://github.com/acme/a/pull/1", "https://github.com/acme/b/pull/2"] };
     expect(links("#9", refs)).toEqual([["#9", "https://github.com/acme/b/pull/9"]]);
     expect(links("#1", refs)).toEqual([["#1", "https://github.com/acme/a/pull/1"]]);
@@ -175,18 +175,33 @@ describe("structure", () => {
 
 describe("branch candidates (names to verify with the server)", () => {
   const cand = (t: string, code = false) => branchCandidate(t, ONE, code);
-  it.each(["team/topic-x", "alice/wip", "my-topic", "my_topic", "topic2", "v2-rewrite", "my.branch"])("%s is a candidate in plain text", (t) => {
+  it.each(["team/topic-x", "alice/wip", "my-topic", "my_topic", "topic2", "v2-rewrite", "my.branch",
+    "docs/x", "src/index.ts", "docs/plans/x", "console/src", "api/hub/state", // directory prefixes and file-like names: sent, linked only if verified
+    "dependabot/npm_and_yarn/foo-1.2", "package.json", "hotfix-1.2",
+  ])("%s is a candidate in plain text", (t) => {
     expect(cand(t)).toBe(t);
   });
   it.each([
     "develop", "main", "staging", // letters only: an ordinary word in plain text, even if it exists
-    "src/index.ts", "docs/plans/x", "console/src", "api/hub/state", // file paths and project directories
-    "package.json", "v1.2.3", "1.2", "12", "#12", "a1b2c3d", // files, versions, numbers, PRs, commits
+    "v1.2.3", "1.2", "12", "#12", "a1b2c3d", // files, versions, numbers, PRs, commits
     "a/../b", "a b", "fyrd/a?x", "x", "-x", // not a branch name
     "fyrd/foo-1", "release-2", // already linked
     "a".repeat(101),
   ])("%s is not", (t) => {
     expect(cand(t)).toBeNull();
+  });
+  it("file-path-like candidates are flagged for the lower-priority queue", () => {
+    for (const t of ["src/a.ts", "docs/x", "dependabot/npm_and_yarn/foo-1.2", "package.json"]) expect(pathLike(t)).toBe(true);
+    for (const t of ["team/topic-x", "my-topic", "alice/wip"]) expect(pathLike(t)).toBe(false);
+  });
+  it("verified file-path-like names link, unverified ones stay plain", () => {
+    const names = ["docs/x", "dependabot/npm_and_yarn/foo-1.2"];
+    const withVerified: RepoRefs = { ...ONE, verified: { "acme/sieve": names } };
+    for (const n of names) {
+      expect(refUrl(n, ONE)).toBeNull();
+      expect(refUrl(n, withVerified)).toBe(`${GH}/tree/${n.split("/").map(encodeURIComponent).join("/")}`);
+    }
+    expect(refUrl("src/a.ts", withVerified)).toBeNull();
   });
   it("a one-word name of letters is a candidate only as a whole code span", () => {
     expect(cand("develop", true)).toBe("develop");
@@ -204,7 +219,7 @@ describe("branch candidates (names to verify with the server)", () => {
     ] };
     const seen: string[][] = [];
     remarkAutolink(ONE, (n) => seen.push(n))(tree as never);
-    expect(seen).toEqual([["team/topic-x", "my-topic", "staging"]]);
+    expect(seen).toEqual([["team/topic-x", "my-topic", "src/a/b", "staging"]]);
   });
   it("reports nothing when there is nothing to verify", () => {
     const seen: string[][] = [];

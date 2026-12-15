@@ -1,6 +1,6 @@
 import { createContext, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as api from "./api";
-import { RepoLinkContext, type RepoRefs } from "./autolink";
+import { RepoLinkContext, pathLike, type RepoRefs } from "./autolink";
 
 /** Where `Markdown` offers the names that look like branches but are not known (`branchCandidate` in autolink.ts). */
 export const BranchCandidatesContext = createContext<((names: string[]) => void) | null>(null);
@@ -9,6 +9,8 @@ export const BranchCandidatesContext = createContext<((names: string[]) => void)
 const BATCH = 30;
 /** The most names one session view ever sends, so a long conversation cannot turn into a stream of GitHub lookups. */
 const MAX_SENT = 150;
+/** Of those, at most this many may be file-path-like names (`pathLike`): they are sent after the other names, and cannot use up the cap. */
+const MAX_PATH_LIKE = 50;
 /** How long to wait for more names to gather before one request. */
 export const DEBOUNCE_MS = 300;
 /** A name the server could not check (or a failed request) is offered again no sooner than this. */
@@ -27,20 +29,27 @@ export function VerifiedRefs({ sessionId, refs, children }: { sessionId: string;
     pending: new Set<string>(),
     retryAt: new Map<string, number>(), // name -> when it may be offered again (Infinity: answered)
     sent: 0,
+    sentPath: 0,
+    hasRepos: false,
     timer: undefined as ReturnType<typeof setTimeout> | undefined,
     inflight: false,
     alive: true,
   });
+
+  s.current.hasRepos = refs.repos.length > 0 || refs.pullRequests.length > 0;
 
   const flush = useCallback(async () => {
     const st = s.current;
     st.timer = undefined;
     if (!st.alive || st.pending.size === 0) return;
     if (st.inflight) return; // the running request schedules the next one
-    const batch = [...st.pending].slice(0, BATCH);
+    // Names that are not file-path-like go first.
+    const queue = [...st.pending].sort((a, b) => Number(pathLike(a)) - Number(pathLike(b)));
+    const batch = queue.slice(0, BATCH);
     for (const n of batch) st.pending.delete(n);
     st.inflight = true;
     st.sent += batch.length;
+    st.sentPath += batch.filter(pathLike).length;
     try {
       const res = await api.branches(sessionId, batch);
       if (!st.alive) return;
@@ -71,10 +80,13 @@ export function VerifiedRefs({ sessionId, refs, children }: { sessionId: string;
   // Called while messages render, so it only records names and arms a timer: no state is set here.
   const offer = useCallback((names: string[]) => {
     const st = s.current;
+    // The server checks the session's repos (its own and its PRs'): with none there is nothing to ask, so no request is made.
+    if (!st.hasRepos) return;
     const now = Date.now();
     let added = false;
     for (const n of names) {
       if ((st.retryAt.get(n) ?? 0) > now || st.pending.has(n) || st.sent + st.pending.size >= MAX_SENT) continue;
+      if (pathLike(n) && st.sentPath + [...st.pending].filter(pathLike).length >= MAX_PATH_LIKE) continue;
       st.pending.add(n);
       added = true;
     }

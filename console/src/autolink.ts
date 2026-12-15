@@ -8,7 +8,7 @@ import { createContext } from "react";
 
 /**
  * What the text may refer to: the session's repositories (the first is its primary repo), its branches and its
- * pull request URLs (oldest first), and the head and base branch of each PR the console has a status for.
+ * pull request URLs (in the order the server lists them: see the plan), and the head and base branch of each PR the console has a status for.
  */
 export interface RepoRefs {
   repos: string[];
@@ -88,7 +88,7 @@ function indexOf(refs: RepoRefs): Index {
     const r = m && validRepo(`${m[1]}/${m[2]}`);
     if (m && r) { prRepos.set(url, r); add(byPr, Number(m[3]), r); }
   }
-  // Repos named only by a PR URL come after the session's own; with none of its own, the newest PR's repo is the primary.
+  // Repos named only by a PR URL come after the session's own; with none of its own, the last listed PR's repo is the primary.
   const fromPrs = [...prRepos.values()].reverse();
   for (const r of fromPrs) if (!candidates.has(key(r))) candidates.set(key(r), r);
   for (const p of refs.prBranches ?? []) {
@@ -108,7 +108,7 @@ function indexOf(refs: RepoRefs): Index {
 /**
  * The repository a bare reference belongs to. Evidence first: a `#N` goes to a repo with a session PR numbered N, a branch to
  * a repo whose PR has it as head or base. Several repos with the evidence, or none: the primary repo (the first of the
- * session's repos; with none, the newest PR's), so a reference is never left unlinked while the session has any repo.
+ * session's repos; with none, the last PR's in the list), so a reference is never left unlinked while the session has any repo.
  */
 function repoFor(refs: RepoRefs, evidence: Repo[] = []): Repo | null {
   const { candidates } = indexOf(refs);
@@ -149,16 +149,26 @@ const VERSION = /^v?\d[\d.]*$/;
 const MAX_CANDIDATE = 100;
 
 /**
+ * True for a candidate that may as well be a file path: its first segment is a project directory (`src/a.ts`, `docs/x`) or its last
+ * segment ends in a 1-5 character extension (`a/b-1.2`, `index.ts`). Such names are still sent to the existence check (a branch can be
+ * named so) and link only when the server confirms them, but they are the last to be sent and have their own smaller cap
+ * (`MAX_PATH_LIKE` in `useVerifiedBranches.tsx`), so file-path text cannot use up the candidates of ordinary branch names.
+ */
+export function pathLike(name: string): boolean {
+  return (name.includes("/") && PATH_ROOTS.has(name.split("/")[0].toLowerCase())) || FILE_EXT.test(name);
+}
+
+/**
  * The token as a branch name worth asking the server about, or null. Conservative: only tokens that look like a branch name and do
- * not link already. A name with `/` (not a file path or a project directory), or one word holding `-`, `_`, `.` or a digit. A
+ * not link already, and are not a commit or a version. A name with `/` (including file-path-like ones, see `pathLike`), or one word holding `-`, `_`, `.` or a digit. A
  * one-word name of letters only (`develop`) is a candidate only as a whole inline code span (`code`): in plain text it is an
  * ordinary word, and stays unlinked even when it exists (see `refUrl`).
  */
 export function branchCandidate(token: string, refs: RepoRefs, code = false): string | null {
   if (token.length < 2 || token.length > MAX_CANDIDATE || !/[A-Za-z]/.test(token)) return null;
   if (token.includes("#") || isCommit(token) || branchPath(token) === null || refUrl(token, refs, code)) return null;
-  if (FILE_EXT.test(token) || VERSION.test(token)) return null;
-  if (token.includes("/")) return PATH_ROOTS.has(token.split("/")[0].toLowerCase()) ? null : token;
+  if (VERSION.test(token)) return null;
+  if (token.includes("/")) return token;
   if (CODE_ONLY.test(token)) return code ? token : null;
   return /[-_.\d]/.test(token) ? token : null;
 }

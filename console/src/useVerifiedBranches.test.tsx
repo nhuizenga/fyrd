@@ -120,4 +120,42 @@ describe("VerifiedRefs", () => {
     for (let i = 0; i < 10; i++) await tick(DEBOUNCE_MS);
     expect(vi.mocked(api.branches).mock.calls.reduce((n, c) => n + c[1].length, 0)).toBe(150);
   });
+
+  it("sends file-path-like candidates too, and links only the ones the server confirms", async () => {
+    vi.mocked(api.branches).mockResolvedValue({ repos: { "acme/sieve": ["docs/x", "dependabot/npm_and_yarn/foo-1.2"] }, complete: true });
+    render(ui(["see docs/x, src/a.ts and dependabot/npm_and_yarn/foo-1.2"]));
+    await tick(DEBOUNCE_MS);
+    expect(api.branches).toHaveBeenCalledWith("s1", ["docs/x", "src/a.ts", "dependabot/npm_and_yarn/foo-1.2"]);
+    expect(screen.getByRole("link", { name: "docs/x" })).toHaveAttribute("href", `${GH}/tree/docs/x`);
+    expect(screen.getByRole("link", { name: "dependabot/npm_and_yarn/foo-1.2" })).toHaveAttribute("href", `${GH}/tree/dependabot/npm_and_yarn/foo-1.2`);
+    expect(screen.queryByRole("link", { name: "src/a.ts" })).toBeNull();
+  });
+
+  it("file-path-like text cannot use up the cap: ordinary names are still sent, after at most 50 path-like ones", async () => {
+    vi.mocked(api.branches).mockResolvedValue({ repos: { "acme/sieve": [] }, complete: true });
+    const paths = Array.from({ length: 120 }, (_, i) => `src/f${i}.ts`).join(" ");
+    const names = Array.from({ length: 120 }, (_, i) => `team/n${i}`).join(" ");
+    render(ui([paths, names]));
+    for (let i = 0; i < 10; i++) await tick(DEBOUNCE_MS);
+    const sent = vi.mocked(api.branches).mock.calls.flatMap((c) => c[1]);
+    expect(sent).toHaveLength(150);
+    expect(sent.filter((n) => n.startsWith("src/"))).toHaveLength(50);
+    expect(sent.filter((n) => n.startsWith("team/"))).toHaveLength(100);
+    expect(sent.slice(0, 30).every((n) => n.startsWith("team/"))).toBe(true);
+  });
+
+  it("makes no request when the session has no repos and no PRs", async () => {
+    const none: RepoRefs = { repos: [], branches: [], pullRequests: [] };
+    render(<VerifiedRefs sessionId="s1" refs={none}><Markdown text="on team/topic-x and docs/x" /></VerifiedRefs>);
+    await tick(DEBOUNCE_MS * 3);
+    expect(api.branches).not.toHaveBeenCalled();
+  });
+
+  it("asks when the session has only a PR", async () => {
+    vi.mocked(api.branches).mockResolvedValue({ repos: {}, complete: true });
+    const prOnly: RepoRefs = { repos: [], branches: [], pullRequests: ["https://github.com/acme/sieve/pull/3"] };
+    render(<VerifiedRefs sessionId="s1" refs={prOnly}><Markdown text="on team/topic-x" /></VerifiedRefs>);
+    await tick(DEBOUNCE_MS);
+    expect(api.branches).toHaveBeenCalledTimes(1);
+  });
 });
