@@ -14,6 +14,9 @@ public sealed record BranchLookupResult(IReadOnlyDictionary<string, IReadOnlyLis
 /// at most <see cref="MaxNames"/> names of at most <see cref="GitHubBranch.MaxLength"/> characters, <see cref="MaxRepos"/> repos
 /// and <see cref="MaxLookupsPerCall"/> uncached checks per call, with <see cref="MaxParallelPerCall"/> in flight per call and
 /// <see cref="MaxParallel"/> overall;
+/// the uncached checks are ordered name by name across all repos before the per-call cut, so a cut leaves the last names unchecked in
+/// every repo (reported incomplete) rather than skipping whole repos, and the console sends at most <see cref="MaxLookupsPerCall"/>
+/// divided by the repo count names per request so that a request is never cut;
 /// a pause on GitHub's rate limit (no calls until it lifts, at most <see cref="MaxPause"/>);
 /// and <see cref="TryAcquire"/>, a per-session call limit to check before any of that.
 /// A GitHub failure never throws out of <see cref="FindAsync"/>: the name is reported as unknown. The caller supplies the repos, from
@@ -78,8 +81,10 @@ public sealed class BranchLookup(IGitHub github, TimeProvider? time = null)
         var now = _time.GetUtcNow();
         lock (_lock)
         {
-            foreach (var repo in slugs)
-                foreach (var name in wanted)
+            // Name by name across every repo (not repo by repo), so when the per-call cap cuts the list the unchecked names are
+            // the last ones in every repo, never whole repos left out; a resend then finds the checked ones cached.
+            foreach (var name in wanted)
+                foreach (var repo in slugs)
                 {
                     if (_cache.TryGetValue(Key(repo, name), out var hit) && hit.Expires > now)
                     {

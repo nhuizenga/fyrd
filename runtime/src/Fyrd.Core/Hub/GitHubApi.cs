@@ -157,7 +157,9 @@ public sealed class GitHubApi(GitHubToken token, HttpClient http, IGitHubClient 
     /// <summary>
     /// <c>GET repos/{owner}/{repo}/git/ref/heads/{branch}</c>: the singular ref route matches the exact name (404 for a missing branch or
     /// a mere prefix of one), where the plural one lists everything under a prefix. The path is built from the validated owner, repo
-    /// and branch, each branch segment percent-encoded, and the answer's own <c>ref</c> must be that exact branch.
+    /// and branch, each branch segment percent-encoded, and the answer's own <c>ref</c> must be that exact branch. The final URI (the
+    /// one sent) is checked to stay on the API host under <c>/repos/{owner}/{repo}/git/ref/heads/</c>, so a path the HTTP stack
+    /// normalised into some other route (a <c>.</c> or <c>..</c> segment) is refused before any request is made.
     /// </summary>
     public async Task<bool> BranchExistsAsync(string repo, string branch, CancellationToken ct = default)
     {
@@ -167,7 +169,11 @@ public sealed class GitHubApi(GitHubToken token, HttpClient http, IGitHubClient 
         var parts = repo.Split('/');
         var path = $"repos/{Uri.EscapeDataString(parts[0])}/{Uri.EscapeDataString(parts[1])}/git/ref/heads/"
             + string.Join('/', branch.Split('/').Select(Uri.EscapeDataString));
-        using var req = new HttpRequestMessage(HttpMethod.Get, path);
+        var uri = new Uri(http.BaseAddress ?? throw new GitHubException("No GitHub API address."), path);
+        var prefix = $"/repos/{parts[0]}/{parts[1]}/git/ref/heads/";
+        if (!uri.AbsolutePath.StartsWith(prefix, StringComparison.Ordinal) || (http.BaseAddress is { } b && uri.Host != b.Host))
+            throw new GitHubException("Not a GitHub branch route.");
+        using var req = new HttpRequestMessage(HttpMethod.Get, uri);
         req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token.Value);
         HttpResponseMessage resp;
         try { resp = await http.SendAsync(req, ct); }

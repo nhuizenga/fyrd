@@ -180,6 +180,40 @@ public class BranchLookupTests
     }
 
     [Fact]
+    public async Task TheCap_CutsNamesInEveryRepo_NeverWholeRepos_AndResendsCoverTheRest()
+    {
+        // Contract: with more uncached checks than the cap, the uncached checks go name by name across all repos, so the cut
+        // leaves the last names unchecked in every repo; each resend then checks the next names (the checked ones are cached),
+        // so a branch that exists only in the third repo is found within a few calls and no repo is skipped for good.
+        var (l, gh, _) = Make();
+        string[] repos = ["acme/a", "acme/b", "acme/c"];
+        var names = Enumerable.Range(0, BranchLookup.MaxNames).Select(i => "b" + i).ToList();
+        gh.Existing.Add("acme/c:b29");
+
+        var first = await l.FindAsync(repos, names);
+        Assert.False(first.Complete);
+        Assert.Equal(BranchLookup.MaxLookupsPerCall, gh.Calls.Count);
+        Assert.All(repos, r => Assert.Equal(BranchLookup.MaxLookupsPerCall / repos.Length, gh.Calls.Count(c => c.Repo == r)));
+
+        BranchLookupResult last = first;
+        for (var i = 0; i < 3 && !last.Complete; i++) last = await l.FindAsync(repos, names);
+        Assert.True(last.Complete);
+        Assert.Equal(["b29"], last.Repos["acme/c"]);
+        Assert.Empty(last.Repos["acme/a"]);
+        Assert.Equal(repos.Length * names.Count, gh.Calls.Count); // every (repo, name) checked once
+    }
+
+    [Fact]
+    public async Task ARequestOfFloorSixtyOverRepos_Names_IsNeverCut()
+    {
+        var (l, gh, _) = Make();
+        string[] repos = ["acme/a", "acme/b", "acme/c"];
+        var r = await l.FindAsync(repos, Enumerable.Range(0, BranchLookup.MaxLookupsPerCall / repos.Length).Select(i => "b" + i).ToList());
+        Assert.True(r.Complete);
+        Assert.Equal(BranchLookup.MaxLookupsPerCall, gh.Calls.Count);
+    }
+
+    [Fact]
     public async Task ChecksRunInParallel_ButAtMostFourAtATimePerCall()
     {
         var (l, gh, _) = Make();

@@ -65,6 +65,12 @@ public class GitHubApiTests
     [InlineData("https://github.com/acme/widgets/issues/12", false)]
     [InlineData("--repo=evil", false)]
     [InlineData("https://github.com/acme/widgets/pull/12 --admin", false)]
+    [InlineData("https://github.com/a/../pull/1", false)]
+    [InlineData("https://github.com/a/./pull/1", false)]
+    [InlineData("https://github.com/../x/pull/1", false)]
+    [InlineData("https://github.com/./x/pull/1", false)]
+    [InlineData("https://github.com/a/..x/pull/1", true)]
+    [InlineData("https://github.com/a/x.y/pull/1", true)]
     public void Url_OnlyPlainGithubPullUrlsAreAccepted(string url, bool ok) =>
         Assert.Equal(ok, PullRequestUrl.IsValid(url));
 
@@ -599,10 +605,34 @@ public class GitHubApiTests
     [InlineData("acme/widgets", "")]
     [InlineData("acme/widgets/extra", "main")]
     [InlineData("--repo=evil", "main")]
+    [InlineData("owner/..", "main")]
+    [InlineData("owner/.", "main")]
     public async Task BranchExists_RefusesAnInvalidRepoOrName_WithoutACall(string repo, string branch)
     {
         var (api, graph, _) = Make();
         await Assert.ThrowsAsync<GitHubException>(() => api.BranchExistsAsync(repo, branch));
+        Assert.Empty(graph.Requests);
+    }
+
+    [Theory]
+    [InlineData("owner/..", false)]
+    [InlineData("owner/.", false)]
+    [InlineData("../repo", false)]
+    [InlineData("./repo", false)]
+    [InlineData("owner/..repo", true)]
+    [InlineData("owner/repo.js", true)]
+    public void Repo_Validation_RefusesDotSegments(string repo, bool ok) => Assert.Equal(ok, GitHubRepo.IsValid(repo));
+
+    [Fact]
+    public async Task BranchExists_FailsClosed_WhenTheFinalUriIsNotUnderTheRepoRefRoute()
+    {
+        // The check runs on the URI that would be sent: a base address with a path prefix puts it elsewhere, so nothing is sent.
+        var graph = new ScriptedHandler();
+        var http = new HttpClient(graph) { BaseAddress = new Uri("https://api.github.com/enterprise/") };
+        var octokit = new GitHubClient(new Connection(new ProductHeaderValue("fyrd"), new Uri("https://api.github.com/"),
+            new InMemoryCredentialStore(new Credentials("x")), new HttpClientAdapter(() => new ScriptedHandler()), new SimpleJsonSerializer()));
+        var api = new GitHubApi(new GitHubToken(Secret), http, octokit);
+        await Assert.ThrowsAsync<GitHubException>(() => api.BranchExistsAsync("acme/widgets", "main"));
         Assert.Empty(graph.Requests);
     }
 

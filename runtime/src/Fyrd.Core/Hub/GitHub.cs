@@ -167,10 +167,10 @@ public interface IGitHub
 
 public static partial class PullRequestUrl
 {
-    [GeneratedRegex(@"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$")]
+    [GeneratedRegex(@"^https://github\.com/(?!\.{1,2}/)[A-Za-z0-9_.-]+/(?!\.{1,2}/)[A-Za-z0-9_.-]+/pull/[0-9]+$")]
     private static partial Regex Pattern();
 
-    /// <summary>Plain <c>https://github.com/{owner}/{repo}/pull/{n}</c> only, so nothing else ever reaches a query.</summary>
+    /// <summary>Plain <c>https://github.com/{owner}/{repo}/pull/{n}</c> only (owner and repo are never <c>.</c> or <c>..</c>), so nothing else ever reaches a query.</summary>
     public static bool IsValid(string? url) => url is not null && Pattern().IsMatch(url);
 
     /// <summary>
@@ -194,10 +194,10 @@ public static partial class PullRequestUrl
 
 public static partial class GitHubRepo
 {
-    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$")]
+    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9_.-]*/(?!\.{1,2}$)[A-Za-z0-9_.-]+$")]
     private static partial Regex Pattern();
 
-    /// <summary>Plain <c>{owner}/{repo}</c> only, so nothing else ever reaches a query.</summary>
+    /// <summary>Plain <c>{owner}/{repo}</c> only (neither segment may be <c>.</c> or <c>..</c>, which a URL path would normalise away), so nothing else ever reaches a query.</summary>
     public static bool IsValid(string? repo) => repo is not null && Pattern().IsMatch(repo);
 }
 
