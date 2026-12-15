@@ -15,6 +15,8 @@ export interface RepoRefs {
   branches: string[];
   pullRequests: string[];
   prBranches?: { url: string; head?: string; base?: string }[];
+  /** Branches the server confirmed exist, per repo (`owner/repo` as the session names it): see `useVerifiedBranches.tsx`. */
+  verified?: Record<string, string[]>;
 }
 
 /** The refs for one session; `status` looks up a PR's head and base from whatever statuses the console holds. */
@@ -93,6 +95,11 @@ function indexOf(refs: RepoRefs): Index {
     const r = prRepos.get(p.url);
     if (r) for (const b of [p.head, p.base]) if (b) add(byBranch, b, r);
   }
+  // A branch the server found in a repo of this session links like a PR head or base: a known branch of that repo.
+  for (const [slug, names] of Object.entries(refs.verified ?? {})) {
+    const r = validRepo(slug);
+    if (r && candidates.has(key(r))) for (const n of names) add(byBranch, n, candidates.get(key(r))!);
+  }
   const index = { candidates: [...candidates.values()], byPr, byBranch };
   indexes.set(refs, index);
   return index;
@@ -131,6 +138,31 @@ export function refUrl(token: string, refs: RepoRefs, code = false): string | nu
   return r && path ? `${base(r)}/tree/${path}` : null;
 }
 
+/** The first path segments that are directories of a project, so `src/index.ts` and `docs/plans` are never looked up as branches. */
+const PATH_ROOTS = new Set([
+  "src", "docs", "doc", "console", "runtime", "skills", "tests", "test", "e2e", "lib", "bin", "api", "node_modules", "usr", "etc", "home",
+  "tmp", "var", "opt", "dev", "proc", "public", "dist", "build", "scripts", "assets", "components", "screens", "plugins", "hooks",
+]);
+const FILE_EXT = /\.[A-Za-z0-9]{1,5}$/;
+const VERSION = /^v?\d[\d.]*$/;
+/** The most characters of a candidate: longer text is a sentence-like token, not a branch worth a lookup. */
+const MAX_CANDIDATE = 100;
+
+/**
+ * The token as a branch name worth asking the server about, or null. Conservative: only tokens that look like a branch name and do
+ * not link already. A name with `/` (not a file path or a project directory), or one word holding `-`, `_`, `.` or a digit. A
+ * one-word name of letters only (`develop`) is a candidate only as a whole inline code span (`code`): in plain text it is an
+ * ordinary word, and stays unlinked even when it exists (see `refUrl`).
+ */
+export function branchCandidate(token: string, refs: RepoRefs, code = false): string | null {
+  if (token.length < 2 || token.length > MAX_CANDIDATE || !/[A-Za-z]/.test(token)) return null;
+  if (token.includes("#") || isCommit(token) || branchPath(token) === null || refUrl(token, refs, code)) return null;
+  if (FILE_EXT.test(token) || VERSION.test(token)) return null;
+  if (token.includes("/")) return PATH_ROOTS.has(token.split("/")[0].toLowerCase()) ? null : token;
+  if (CODE_ONLY.test(token)) return code ? token : null;
+  return /[-_.\d]/.test(token) ? token : null;
+}
+
 // Alternatives: owner/repo#N, #N, then any slash/dot/dash-joined token (a branch or hash, decided in code).
 const TOKEN = new RegExp(
   String.raw`(?:(?<![\w/&#.@:-])([\w.-]+\/[\w.-]+#\d{1,7})(?!\w)|(?<![\w&/#])(#\d{1,7})(?!\w)|(?<![\w/.@:#&-])([\w.-]+(?:\/[\w.-]+)*))`,
@@ -140,7 +172,9 @@ const TOKEN = new RegExp(
 interface Node { type: string; value?: string; url?: string; children?: Node[] }
 const SKIP = new Set(["link", "linkReference", "definition", "code", "image", "imageReference", "html"]);
 
-function splitText(value: string, refs: RepoRefs): Node[] | null {
+type Collect = (names: string[]) => void;
+
+function splitText(value: string, refs: RepoRefs, collect?: Set<string>): Node[] | null {
   const out: Node[] = [];
   let last = 0;
   for (const m of value.matchAll(TOKEN)) {
@@ -148,7 +182,11 @@ function splitText(value: string, refs: RepoRefs): Node[] | null {
     // A trailing dot or dash is punctuation (`fyrd/foo-1.`), not part of the name.
     token = token.replace(/[.-]+$/, "");
     const url = token ? refUrl(token, refs) : null;
-    if (!url) continue;
+    if (!url) {
+      const c = collect && m[3] && token ? branchCandidate(token, refs) : null;
+      if (c) collect!.add(c);
+      continue;
+    }
     const start = m.index!;
     if (start > last) out.push({ type: "text", value: value.slice(last, start) });
     out.push({ type: "link", url, children: [{ type: "text", value: token }] });
@@ -159,24 +197,33 @@ function splitText(value: string, refs: RepoRefs): Node[] | null {
   return out;
 }
 
-function walk(node: Node, refs: RepoRefs): void {
+function walk(node: Node, refs: RepoRefs, collect?: Set<string>): void {
   if (!node.children || SKIP.has(node.type)) return;
   const next: Node[] = [];
   for (const child of node.children) {
     if (child.type === "text" && child.value) {
-      next.push(...(splitText(child.value, refs) ?? [child]));
+      next.push(...(splitText(child.value, refs, collect) ?? [child]));
     } else if (child.type === "inlineCode" && child.value) {
       const url = refUrl(child.value, refs, true);
+      const c = !url && collect ? branchCandidate(child.value, refs, true) : null;
+      if (c) collect!.add(c);
       next.push(url ? { type: "link", url, children: [child] } : child);
     } else {
-      walk(child, refs);
+      walk(child, refs, collect);
       next.push(child);
     }
   }
   node.children = next;
 }
 
-/** remark plugin: `.use(remarkAutolink, refs)`. */
-export function remarkAutolink(refs: RepoRefs = NO_REFS) {
-  return (tree: Node) => walk(tree, refs);
+/**
+ * remark plugin: `.use(remarkAutolink, refs, onCandidates)`. `onCandidates` receives the names found in this text that look like
+ * branches but do not link (see `branchCandidate`), for the server to verify; they are never linked until `refs.verified` has them.
+ */
+export function remarkAutolink(refs: RepoRefs = NO_REFS, onCandidates?: Collect) {
+  return (tree: Node) => {
+    const collect = onCandidates ? new Set<string>() : undefined;
+    walk(tree, refs, collect);
+    if (collect && collect.size > 0) onCandidates!([...collect]);
+  };
 }

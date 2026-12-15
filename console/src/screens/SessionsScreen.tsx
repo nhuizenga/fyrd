@@ -27,7 +27,8 @@ import { useTranscript } from "../useTranscript";
 import { buildFyrds, isController } from "../fyrds";
 import { EMPTY_ORDER, canDrop, dropOn, moveBy, positionOf, type SessionOrder } from "../sessionOrder";
 import { MODEL_OPTIONS } from "../models";
-import { NO_REFS, RepoLinkContext, refsForSession, type RepoRefs } from "../autolink";
+import { NO_REFS, refsForSession, type RepoRefs } from "../autolink";
+import { VerifiedRefs } from "../useVerifiedBranches";
 import type { ScreenProps } from "./ScreenProps";
 
 const COMPOSER_KEY = "fyrd.composerHeight";
@@ -1028,7 +1029,7 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
                     Load earlier messages ({transcript.hiddenCount})
                   </Button>
                 )}
-                <RepoLinkContext.Provider value={repoRefs}>
+                <VerifiedRefs key={selected.id} sessionId={selected.id} refs={repoRefs}>
                   <Thread
                     items={transcript.items}
                     progress={transcript.progress}
@@ -1037,7 +1038,7 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
                     outgoing={outgoing}
                     onChanged={onChanged}
                   />
-                </RepoLinkContext.Provider>
+                </VerifiedRefs>
                 </div>
               </div>
               {composerDivider}

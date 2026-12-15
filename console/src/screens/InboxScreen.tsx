@@ -4,7 +4,8 @@ import * as api from "../api";
 import Composer from "../components/Composer";
 import QuestionGroup from "../components/QuestionGroup";
 import ThreadItem from "../components/ThreadItem";
-import { NO_REFS, RepoLinkContext, refsForSession, type RepoRefs } from "../autolink";
+import { NO_REFS, refsForSession, type RepoRefs } from "../autolink";
+import { VerifiedRefs } from "../useVerifiedBranches";
 import { relativeTime } from "../time";
 import { navigate } from "../route";
 import type { HubNotification, HubQuestion, HubSessionView, HubState } from "../types";
@@ -42,9 +43,9 @@ function Conversation({ sessionId, pendingToolUseIds, session, pullRequests }: {
       {fault && <Alert status="warning" title={fault} role="alert" />}
       <div ref={logRef} className={expanded ? "inbox-log inbox-log-expanded" : "inbox-log"} role="log" aria-label="Conversation">
         {shown.length === 0 && <Text subdued size="small">{connected ? "No messages yet." : "Loading…"}</Text>}
-        <RepoLinkContext.Provider value={refs}>
+        <VerifiedRefs key={sessionId} sessionId={sessionId} refs={refs}>
           {shown.map((item) => <ThreadItem key={item.key} item={item} pending={[]} onChanged={() => {}} />)}
-        </RepoLinkContext.Provider>
+        </VerifiedRefs>
       </div>
       {shown.length > 0 && (
         <div>

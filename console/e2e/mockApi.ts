@@ -90,6 +90,11 @@ export interface MockOptions {
   prs?: PullRequestStatus[];
   /** PR statuses the hub state lists (`state.pullRequests`), keyed by URL. */
   listedPrs?: PullRequestStatus[];
+  /**
+   * The branches that exist per repo (`{ "acme/sieve": ["team/x"] }`), served at `GET …/sessions/{id}/branches` as the server does:
+   * for each repo, the asked names that exist. `"unavailable"` answers 503 instead. Without it the route is not mocked (404).
+   */
+  branches?: Record<string, string[]> | "unavailable";
   /** Hold `POST …/message` this long (and optionally fail it) to stand in for a slow upstream. */
   message?: { delayMs: number; status?: number };
   /** Peasant shared-memory proposals waiting for approval. */
@@ -109,6 +114,7 @@ export interface MockOptions {
 /** Serves a fake Fyrd API to the page and records the requests the console sends. */
 export async function mockApi(page: Page, opts: MockOptions = {}) {
   const sent: { url: string; body: unknown }[] = [];
+  const branchRequests: { sessionId: string; names: string[] }[] = [];
   let uploads = 0;
   let sessionOrder: { sessions: string[]; groups: string[] } = { sessions: [], groups: [] };
   const state: HubState = {
@@ -148,6 +154,16 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
           "content-type": "application/x-ndjson", "content-disposition": `attachment; filename="export-${exp[1]}-20261102-201000.jsonl"`,
         },
         body: `{"type":"fyrd_export","sessionId":"${exp[1]}"}\n{"type":"fyrd_export_end","eventCount":0}\n`,
+      });
+    }
+    const br = /^\/api\/hub\/sessions\/([^/]+)\/branches$/.exec(path);
+    if (br && opts.branches) {
+      const names = (url.searchParams.get("names") ?? "").split(",").filter(Boolean);
+      branchRequests.push({ sessionId: br[1], names });
+      if (opts.branches === "unavailable") return route.fulfill({ status: 503, json: { detail: "GitHub is not configured." } });
+      const known = opts.branches;
+      return route.fulfill({
+        json: { repos: Object.fromEntries(Object.entries(known).map(([repo, have]) => [repo, names.filter((n) => have.includes(n))])), complete: true },
       });
     }
     if (/^\/api\/hub\/sessions\/session_stack\/pull-requests$/.test(path)) return route.fulfill({ json: STACK_PRS });
@@ -220,5 +236,5 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     if (req.method() !== "GET") return route.fulfill({ status: 204 });
     return route.fulfill({ status: 404, json: { detail: "not mocked" } });
   });
-  return { sent, savedOrder: () => sessionOrder };
+  return { sent, branchRequests, savedOrder: () => sessionOrder };
 }

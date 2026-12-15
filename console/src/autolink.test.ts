@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { refUrl, refsForSession, remarkAutolink, type RepoRefs } from "./autolink";
+import { branchCandidate, refUrl, refsForSession, remarkAutolink, type RepoRefs } from "./autolink";
 
 const ONE: RepoRefs = { repos: ["acme/sieve"], branches: ["fyrd/foo-1", "main", "release-2"], pullRequests: [] };
 const GH = "https://github.com/acme/sieve";
@@ -170,5 +170,73 @@ describe("structure", () => {
     expect(kids[0].children!.some((c) => c.type === "link")).toBe(true);
     expect(kids[1]).toMatchObject({ type: "link", url: `${GH}/tree/fyrd/foo-1`, children: [{ type: "inlineCode" }] });
     expect(kids[2].type).toBe("inlineCode");
+  });
+});
+
+describe("branch candidates (names to verify with the server)", () => {
+  const cand = (t: string, code = false) => branchCandidate(t, ONE, code);
+  it.each(["team/topic-x", "alice/wip", "my-topic", "my_topic", "topic2", "v2-rewrite", "my.branch"])("%s is a candidate in plain text", (t) => {
+    expect(cand(t)).toBe(t);
+  });
+  it.each([
+    "develop", "main", "staging", // letters only: an ordinary word in plain text, even if it exists
+    "src/index.ts", "docs/plans/x", "console/src", "api/hub/state", // file paths and project directories
+    "package.json", "v1.2.3", "1.2", "12", "#12", "a1b2c3d", // files, versions, numbers, PRs, commits
+    "a/../b", "a b", "fyrd/a?x", "x", "-x", // not a branch name
+    "fyrd/foo-1", "release-2", // already linked
+    "a".repeat(101),
+  ])("%s is not", (t) => {
+    expect(cand(t)).toBeNull();
+  });
+  it("a one-word name of letters is a candidate only as a whole code span", () => {
+    expect(cand("develop", true)).toBe("develop");
+    expect(cand("main", true)).toBeNull(); // known already: it links, nothing to verify
+  });
+  it("the plugin reports each candidate once per text, never one inside a link or code block", () => {
+    const tree = { type: "root", children: [
+      { type: "paragraph", children: [
+        { type: "text", value: "try team/topic-x and team/topic-x, my-topic and src/a/b and #4 and develop" },
+        { type: "inlineCode", value: "staging" },
+        { type: "inlineCode", value: "git log" },
+        { type: "link", url: "https://x.test", children: [{ type: "text", value: "other-topic" }] },
+      ] },
+      { type: "code", value: "never/seen-here" },
+    ] };
+    const seen: string[][] = [];
+    remarkAutolink(ONE, (n) => seen.push(n))(tree as never);
+    expect(seen).toEqual([["team/topic-x", "my-topic", "staging"]]);
+  });
+  it("reports nothing when there is nothing to verify", () => {
+    const seen: string[][] = [];
+    remarkAutolink(ONE, (n) => seen.push(n))({ type: "root", children: [{ type: "paragraph", children: [{ type: "text", value: "plain words, #4" }] }] } as never);
+    expect(seen).toEqual([]);
+  });
+});
+
+describe("verified branches", () => {
+  const verified = (v: Record<string, string[]>, repos = ["acme/sieve"]): RepoRefs => ({ repos, branches: [], pullRequests: [], verified: v });
+  it("link like a known branch, in the repo that has them", () => {
+    const r = verified({ "acme/sieve": ["team/topic-x", "my-topic", "develop"] });
+    expect(links("on team/topic-x and my-topic", r)).toEqual([
+      ["team/topic-x", `${GH}/tree/team/topic-x`], ["my-topic", `${GH}/tree/my-topic`],
+    ]);
+  });
+  it("a one-word name of letters links only as a code span, even when verified", () => {
+    const r = verified({ "acme/sieve": ["develop"] });
+    expect(links("merge into develop now", r)).toEqual([]);
+    expect(refUrl("develop", r, true)).toBe(`${GH}/tree/develop`);
+  });
+  it("go to the repo that has them when the session has several", () => {
+    const r = verified({ "acme/b": ["team/x"] }, ["acme/a", "acme/b"]);
+    expect(refUrl("team/x", r)).toBe("https://github.com/acme/b/tree/team/x");
+    expect(refUrl("team/y", r)).toBeNull();
+  });
+  it("are ignored for a repo that is not one of the session's, or is not a valid slug", () => {
+    expect(refUrl("team/x", verified({ "evil/repo": ["team/x"] }))).toBeNull();
+    expect(refUrl("team/x", verified({ "javascript:alert(1)//x": ["team/x"] }))).toBeNull();
+  });
+  it("still pass the name through the strict branch-name check", () => {
+    expect(refUrl("team/a%2Fb", verified({ "acme/sieve": ["team/a%2Fb"] }))).toBeNull();
+    expect(refUrl("team/a..b", verified({ "acme/sieve": ["team/a..b"] }))).toBeNull();
   });
 });

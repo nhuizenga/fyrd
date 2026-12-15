@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import { addBudget, dismissLaunch, getHubState, launchController, updateConfig } from "./api";
+import { addBudget, branches, dismissLaunch, getHubState, launchController, updateConfig } from "./api";
 import { config } from "./test/fixtures";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -84,4 +84,14 @@ it("uploadFile rejects with the server's detail and status", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ detail: "The file is too large" }), { status: 413 })));
   const { uploadFile } = await import("./api");
   await expect(uploadFile(new File(["x"], "a.txt"))).rejects.toMatchObject({ message: "The file is too large", status: 413 });
+});
+
+it("branches GETs the session's branches route with each name percent-encoded and comma-separated", async () => {
+  const fetchMock = vi.fn(async (_path: string, _init?: RequestInit) =>
+    new Response(JSON.stringify({ repos: { "acme/a": ["team/x"] }, complete: true }), { status: 200 }));
+  vi.stubGlobal("fetch", fetchMock);
+
+  expect(await branches("session_1", ["team/x", "my-topic"])).toEqual({ repos: { "acme/a": ["team/x"] }, complete: true });
+  expect(fetchMock.mock.calls[0][0]).toBe("/api/hub/sessions/session_1/branches?names=team%2Fx,my-topic");
+  expect(fetchMock.mock.calls[0][1]?.method).toBe("GET");
 });
