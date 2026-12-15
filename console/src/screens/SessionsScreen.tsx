@@ -27,6 +27,7 @@ import { useTranscript } from "../useTranscript";
 import { buildFyrds, isController } from "../fyrds";
 import { EMPTY_ORDER, canDrop, dropOn, moveBy, positionOf, type SessionOrder } from "../sessionOrder";
 import { MODEL_OPTIONS } from "../models";
+import { RepoLinkContext, type RepoRefs } from "../autolink";
 import type { ScreenProps } from "./ScreenProps";
 
 const COMPOSER_KEY = "fyrd.composerHeight";
@@ -341,6 +342,16 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
       await onChanged();
     });
   const selected = all.find((s) => s.id === selectedId) ?? null;
+  // What `#123`, branch names and commit hashes in the selected session's messages link to. Keyed by value so polls don't re-render the thread.
+  const refsKey = selected ? JSON.stringify([
+    selected.repos?.length ? selected.repos : selected.repo ? [selected.repo] : [],
+    selected.branches?.length ? selected.branches : selected.branch ? [selected.branch] : [],
+    selected.pullRequests,
+  ]) : "";
+  const repoRefs = useMemo<RepoRefs>(() => {
+    const [repos, branches, pullRequests] = refsKey ? JSON.parse(refsKey) : [[], [], []];
+    return { repos, branches, pullRequests };
+  }, [refsKey]);
   const hasThread = selected !== null;
   // No token, or a bad one: there are no PR statuses or actions, only a note saying why.
   const gitHubNote = state?.gitHub
@@ -1024,14 +1035,16 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
                     Load earlier messages ({transcript.hiddenCount})
                   </Button>
                 )}
-                <Thread
-                  items={transcript.items}
-                  progress={transcript.progress}
-                  connected={transcript.connected}
-                  questions={pending}
-                  outgoing={outgoing}
-                  onChanged={onChanged}
-                />
+                <RepoLinkContext.Provider value={repoRefs}>
+                  <Thread
+                    items={transcript.items}
+                    progress={transcript.progress}
+                    connected={transcript.connected}
+                    questions={pending}
+                    outgoing={outgoing}
+                    onChanged={onChanged}
+                  />
+                </RepoLinkContext.Provider>
                 </div>
               </div>
               {composerDivider}

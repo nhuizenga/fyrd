@@ -1,0 +1,123 @@
+import { describe, expect, it } from "vitest";
+import { refUrl, remarkAutolink, type RepoRefs } from "./autolink";
+
+const ONE: RepoRefs = { repos: ["acme/sieve"], branches: ["fyrd/foo-1", "main", "release-2"], pullRequests: [] };
+const GH = "https://github.com/acme/sieve";
+
+/** Runs the plugin over a single paragraph of text and returns [text, url|null] pairs. */
+function run(text: string, refs = ONE) {
+  const tree = { type: "root", children: [{ type: "paragraph", children: [{ type: "text", value: text }] }] };
+  remarkAutolink(refs)(tree);
+  return tree.children[0].children.map((n: { type: string; value?: string; url?: string; children?: { value: string }[] }) =>
+    n.type === "link" ? [n.children![0].value, n.url] : [n.value, null]);
+}
+const links = (text: string, refs = ONE) => run(text, refs).filter(([, u]) => u).map(([t, u]) => [t, u]);
+
+describe("#N pull request references", () => {
+  it.each([
+    ["#12", "#12"],
+    ["see #12", "#12"],
+    ["PR #12 is up", "#12"],
+    ["(#12)", "#12"],
+    ["[#12]", "#12"],
+    ["done in #12.", "#12"],
+    ["#12, #13", "#12"],
+    ["fixes:#12", "#12"],
+    ["（#12）", "#12"],
+    ["end #12", "#12"],
+  ])("links %s", (text, token) => {
+    expect(links(text)).toContainEqual([token, `${GH}/pull/${token.slice(1)}`]);
+  });
+  it("links several per line", () => {
+    expect(links("#1 and #22, then (#333)").map(([t]) => t)).toEqual(["#1", "#22", "#333"]);
+  });
+  it("keeps the surrounding text", () => {
+    expect(run("(#12)")).toEqual([["(", null], ["#12", `${GH}/pull/12`], [")", null]]);
+  });
+  it.each(["foo#12", "a/#12", "&#38;", "#12abc", "# 12", "#", "#12345678", "a #1_x"])("does not link %s", (t) => {
+    expect(links(t)).toEqual([]);
+  });
+  it("links an explicit owner/repo#N, even with no context", () => {
+    expect(links("see other/repo#5 now", { repos: [], branches: [], pullRequests: [] })).toEqual([["other/repo#5", "https://github.com/other/repo/pull/5"]]);
+  });
+  it("does not guess a repo without context", () => {
+    expect(links("#12", { repos: [], branches: [], pullRequests: [] })).toEqual([]);
+  });
+  it("with several repos, uses the PR URL that has the number, else nothing", () => {
+    const refs: RepoRefs = { repos: ["acme/a", "acme/b"], branches: [], pullRequests: ["https://github.com/acme/b/pull/7"] };
+    expect(links("#7 and #8", refs)).toEqual([["#7", "https://github.com/acme/b/pull/7"]]);
+  });
+});
+
+describe("commit hashes", () => {
+  const long = "0123456789abcdef0123456789abcdef01234567";
+  it("links 7 to 12 hex characters with a digit and a letter, and 40 hex", () => {
+    expect(links("fixed in a1b2c3d")).toEqual([["a1b2c3d", `${GH}/commit/a1b2c3d`]]);
+    expect(links("(abcdef123456).")).toEqual([["abcdef123456", `${GH}/commit/abcdef123456`]]);
+    expect(links(`at ${long}`)).toEqual([[long, `${GH}/commit/${long}`]]);
+    expect(links("a".repeat(40))).toEqual([["a".repeat(40), `${GH}/commit/${"a".repeat(40)}`]]);
+  });
+  it.each(["1234567", "deadbeef", "decade", "abcdef", "a1b2c3", "a1b2c3d4e5f6a", "1e100000", "A1B2C3D", "a1b2c3d-foo", "v1.a1b2c3d", "x/a1b2c3d"])(
+    "does not link %s", (t) => { expect(links(t)).toEqual([]); });
+});
+
+describe("branch names", () => {
+  it("links prefixed names and the session's own branches", () => {
+    expect(links("pushed fyrd/foo-1.")).toEqual([["fyrd/foo-1", `${GH}/tree/fyrd/foo-1`]]);
+    expect(links("on feature/x and fix/a.b_c")).toEqual([
+      ["feature/x", `${GH}/tree/feature/x`], ["fix/a.b_c", `${GH}/tree/fix/a.b_c`]]);
+    expect(links("from release-2 branch")).toEqual([["release-2", `${GH}/tree/release-2`]]);
+    expect(links("(fyrd/a/b)")).toEqual([["fyrd/a/b", `${GH}/tree/fyrd/a/b`]]);
+  });
+  it("links a plain word like main only when it is a whole inline code span", () => {
+    expect(links("merge into main now")).toEqual([]);
+    expect(refUrl("main", ONE, true)).toBe(`${GH}/tree/main`);
+    expect(refUrl("develop", ONE, true)).toBeNull();
+  });
+  it.each(["src/foo.ts", "docs/plans/x.md", "and/or", "docs/fyrd/foo", "github.com/acme/sieve", "https://github.com/fyrd/x", "a@fyrd/x", "fyrd/../x", "fyrd//x"])(
+    "does not link %s", (t) => { expect(links(t)).toEqual([]); });
+  it("needs a repo and does not guess among several", () => {
+    expect(links("fyrd/foo-1", { repos: [], branches: [], pullRequests: [] })).toEqual([]);
+    expect(links("fyrd/foo-1", { repos: ["a/b", "c/d"], branches: [], pullRequests: [] })).toEqual([]);
+  });
+});
+
+describe("trust boundary", () => {
+  it("only builds github.com URLs from validated, encoded pieces", () => {
+    expect(refUrl("fyrd/a%2Fb", ONE)).toBeNull();
+    expect(refUrl("fyrd/x?y", ONE)).toBeNull();
+    expect(refUrl("fyrd/a.lock", ONE)).toBeNull();
+    expect(refUrl("#1", { repos: ["javascript:alert(1)//x"], branches: [], pullRequests: [] })).toBeNull();
+    expect(refUrl("#1", { repos: ["a/b/c"], branches: [], pullRequests: [] })).toBeNull();
+    expect(refUrl("evil.com/x#1", ONE)).toBeNull();
+    expect(refUrl("-x/y#1", ONE)).toBeNull();
+    for (const t of ["fyrd/a'b", "fyrd/<x>", "fyrd/a b"]) expect(refUrl(t, ONE)).toBeNull();
+    expect(refUrl("fyrd/ü", ONE)).toBeNull();
+  });
+});
+
+describe("structure", () => {
+  const tree = (children: unknown[]) => ({ type: "root", children: [{ type: "paragraph", children }] });
+  it("never nests inside an existing link, code, image or link reference", () => {
+    const t = tree([
+      { type: "link", url: "https://x.test", children: [{ type: "text", value: "#1 fyrd/x" }] },
+      { type: "linkReference", children: [{ type: "text", value: "#2" }] },
+      { type: "image", alt: "#3" },
+      { type: "inlineCode", value: "#4 and more" },
+    ]);
+    remarkAutolink(ONE)(t as never);
+    expect(JSON.stringify(t)).not.toContain(`${GH}`);
+  });
+  it("links inside emphasis and an inline code span that is only a reference", () => {
+    const t = tree([
+      { type: "emphasis", children: [{ type: "text", value: "see #9" }] },
+      { type: "inlineCode", value: "fyrd/foo-1" },
+      { type: "inlineCode", value: "git log" },
+    ]);
+    remarkAutolink(ONE)(t as never);
+    const kids = t.children[0].children as { type: string; url?: string; children?: { type: string }[] }[];
+    expect(kids[0].children!.some((c) => c.type === "link")).toBe(true);
+    expect(kids[1]).toMatchObject({ type: "link", url: `${GH}/tree/fyrd/foo-1`, children: [{ type: "inlineCode" }] });
+    expect(kids[2].type).toBe("inlineCode");
+  });
+});

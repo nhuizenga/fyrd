@@ -9,6 +9,25 @@ test.describe("Sessions", () => {
     await mockApi(page, { transcripts: { session_b1: longTranscript(), session_b2: docsTranscript() }, questions: [QUESTION] });
   });
 
+  test("PR numbers, commits and branches in messages link to the session's repository", async ({ page }) => {
+    const text = "Opened PR #12 (fixes #13) on `fyrd/foo-1`, see a1b2c3d and fyrd/bar-2. Not a link: 1234567 and src/a.ts, [kept #14](https://example.com).";
+    await mockApi(page, {
+      sessions: [session({ id: "session_l", title: "builder-links", repo: "acme/sieve", branch: "fyrd/foo-1", pullRequests: ["https://github.com/acme/sieve/pull/12"] })],
+      transcripts: { session_l: [item({ text })] },
+    });
+    await page.goto("/#/sessions/session_l");
+    const log = page.getByRole("log", { name: "Messages" });
+    const base = "https://github.com/acme/sieve";
+    await expect(log.getByRole("link", { name: "#12" })).toHaveAttribute("href", `${base}/pull/12`);
+    await expect(log.getByRole("link", { name: "#13" })).toHaveAttribute("href", `${base}/pull/13`);
+    await expect(log.getByRole("link", { name: "fyrd/foo-1" })).toHaveAttribute("href", `${base}/tree/fyrd/foo-1`);
+    await expect(log.getByRole("link", { name: "a1b2c3d" })).toHaveAttribute("href", `${base}/commit/a1b2c3d`);
+    await expect(log.getByRole("link", { name: "fyrd/bar-2" })).toHaveAttribute("href", `${base}/tree/fyrd/bar-2`);
+    await expect(log.getByRole("link", { name: "kept #14" })).toHaveAttribute("href", "https://example.com");
+    await expect(log.getByRole("link")).toHaveCount(6);
+    await page.screenshot({ path: "/tmp/claude-0/s/053161648665/scratchpad/autolinks.png" });
+  });
+
   test("deep link opens the session; panes scroll on their own and the composer stays visible", async ({ page }) => {
     await page.goto("/#/sessions/session_b1");
     await expect(page.getByRole("heading", { name: "builder-prime-sieve" })).toBeVisible();
