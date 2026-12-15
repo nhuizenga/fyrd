@@ -138,7 +138,7 @@ export function refUrl(token: string, refs: RepoRefs, code = false): string | nu
   return r && path ? `${base(r)}/tree/${path}` : null;
 }
 
-/** The first path segments that are directories of a project, so `src/index.ts` and `docs/plans` are never looked up as branches. */
+/** The first path segments that are directories of a project: a name starting with one (`src/index.ts`, `docs/plans`) is `pathLike`, so it is sent to the existence check last and under its own cap, and links only when the server confirms such a branch exists. */
 const PATH_ROOTS = new Set([
   "src", "docs", "doc", "console", "runtime", "skills", "tests", "test", "e2e", "lib", "bin", "api", "node_modules", "usr", "etc", "home",
   "tmp", "var", "opt", "dev", "proc", "public", "dist", "build", "scripts", "assets", "components", "screens", "plugins", "hooks",
