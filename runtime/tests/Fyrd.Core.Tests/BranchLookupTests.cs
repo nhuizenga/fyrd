@@ -170,6 +170,36 @@ public class BranchLookupTests
     }
 
     [Fact]
+    public async Task ARateLimitWhoseResetIsPast_StillPausesForAtLeastThirtySeconds()
+    {
+        var (l, gh, time) = Make();
+        gh.Fail = (_, _) => new GitHubRateLimitException(T0.AddMinutes(-1));
+        Assert.False((await l.FindAsync(["acme/a"], ["x"])).Complete);
+        var first = gh.Calls.Count;
+
+        gh.Fail = null;
+        time.Advance(TimeSpan.FromSeconds(10));
+        Assert.False((await l.FindAsync(["acme/a"], ["fresh"])).Complete);
+        Assert.Equal(first, gh.Calls.Count); // inside the 30 s minimum pause: no GitHub call
+
+        time.Advance(TimeSpan.FromSeconds(21)); // 31 s after the limit
+        Assert.True((await l.FindAsync(["acme/a"], ["fresh"])).Complete);
+        Assert.Equal(first + 1, gh.Calls.Count);
+    }
+
+    [Fact]
+    public async Task ConcurrentCalls_ShareTheGlobalLimit_AboveThePerCallLimit()
+    {
+        var (l, gh, _) = Make();
+        gh.Delay = TimeSpan.FromMilliseconds(80);
+        string[] Names(string p) => Enumerable.Range(0, 20).Select(i => $"{p}{i}").ToArray();
+        await Task.WhenAll(l.FindAsync(["acme/a"], Names("p")), l.FindAsync(["acme/a"], Names("q")), l.FindAsync(["acme/a"], Names("r")));
+        Assert.Equal(60, gh.Calls.Count);
+        Assert.True(gh.MaxActive <= BranchLookup.MaxParallel, $"max active {gh.MaxActive}");
+        Assert.True(gh.MaxActive > BranchLookup.MaxParallelPerCall, $"max active {gh.MaxActive}");
+    }
+
+    [Fact]
     public async Task UncachedChecksPerCall_AreCapped_AndTheRestIsUnknown()
     {
         var (l, gh, _) = Make();

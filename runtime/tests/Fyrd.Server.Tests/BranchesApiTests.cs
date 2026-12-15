@@ -107,6 +107,17 @@ public class BranchesApiTests
     }
 
     [Fact]
+    public async Task ARepeatedName_PastTheQueryLengthBound_400_WithoutAGitHubCall()
+    {
+        using var f = Seeded(View(SessionId, "acme/a"));
+        var names = string.Join(',', Enumerable.Repeat("a", 3100)); // all duplicates, over 6030 characters
+        Assert.True(names.Length > BranchLookup.MaxNames * (GitHubBranch.MaxLength + 1));
+        var r = await f.CreateClient().GetAsync(Url(SessionId, names));
+        Assert.Equal(HttpStatusCode.BadRequest, r.StatusCode);
+        Assert.Empty(f.GitHub.BranchChecks);
+    }
+
+    [Fact]
     public async Task WithoutAToken_503_LikeThePrEndpoints()
     {
         using var f = Seeded(View(SessionId, "acme/a"));
