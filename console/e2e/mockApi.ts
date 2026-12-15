@@ -88,6 +88,8 @@ export interface MockOptions {
   stackMerges?: StackMergeView[];
   /** Pull requests of `session_b1` (the session lists their URLs and the API serves these statuses). */
   prs?: PullRequestStatus[];
+  /** PR statuses the hub state lists (`state.pullRequests`), keyed by URL. */
+  listedPrs?: PullRequestStatus[];
   /** Hold `POST …/message` this long (and optionally fail it) to stand in for a slow upstream. */
   message?: { delayMs: number; status?: number };
   /** Peasant shared-memory proposals waiting for approval. */
@@ -116,7 +118,7 @@ export async function mockApi(page: Page, opts: MockOptions = {}) {
     launches: opts.launches ?? [],
     pendingMemory: opts.pending?.length ?? 0,
     gitHub: { configured: true, login: "octocat", error: null },
-    pullRequests: opts.stack ? Object.fromEntries(STACK_PRS.map((p) => [p.url, p])) : {},
+    pullRequests: Object.fromEntries([...(opts.stack ? STACK_PRS : []), ...(opts.listedPrs ?? [])].map((p) => [p.url, p])),
     stackMerges: opts.stackMerges ?? [],
   };
   await page.route("**/api/**", async (route) => {

@@ -33,4 +33,15 @@ describe("Markdown autolinks", () => {
     expect(container.querySelector("img")).toBeNull();
     expect(container.querySelector('a[href^="javascript"]')).toBeNull();
   });
+  it("links references in several repositories to the repo the session data points at", () => {
+    const multi = {
+      repos: ["acme/a", "acme/b"], branches: [], pullRequests: ["https://github.com/acme/b/pull/7"],
+      prBranches: [{ url: "https://github.com/acme/b/pull/7", head: "team/topic-x" }],
+    };
+    render(<RepoLinkContext.Provider value={multi}><Markdown text="#7 and #8, team/topic-x at a1b2c3d" /></RepoLinkContext.Provider>);
+    expect(screen.getByRole("link", { name: "#7" })).toHaveAttribute("href", "https://github.com/acme/b/pull/7");
+    expect(screen.getByRole("link", { name: "#8" })).toHaveAttribute("href", "https://github.com/acme/a/pull/8");
+    expect(screen.getByRole("link", { name: "team/topic-x" })).toHaveAttribute("href", "https://github.com/acme/b/tree/team/topic-x");
+    expect(screen.getByRole("link", { name: "a1b2c3d" })).toHaveAttribute("href", "https://github.com/acme/a/commit/a1b2c3d");
+  });
 });

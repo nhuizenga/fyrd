@@ -27,6 +27,25 @@ test.describe("Sessions", () => {
     await expect(log.getByRole("link")).toHaveCount(6);
   });
 
+  test("several repositories: references link to the repo the session's PRs and primary repo point at", async ({ page }) => {
+    const prUrl = "https://github.com/acme/api/pull/7";
+    const pr = { url: prUrl, number: 7, title: "T", state: "open", draft: false, checks: "passing", canMerge: true, head: "team/topic-x", base: "develop",
+      checksPassed: 0, checksFailed: 0, checksPending: 0, failingCheck: null, review: "none", mergeable: "mergeable", mergeState: "clean" } as const;
+    const text = "Done in #7, follow-up #8 on team/topic-x (a1b2c3d), see fyrd/own-1.";
+    await mockApi(page, {
+      sessions: [session({ id: "session_m", title: "builder-multi", repo: "acme/web", repos: ["acme/web", "acme/api"], branches: ["fyrd/own-1"], pullRequests: [prUrl] })],
+      listedPrs: [pr],
+      transcripts: { session_m: [item({ text })] },
+    });
+    await page.goto("/#/sessions/session_m");
+    const log = page.getByRole("log", { name: "Messages" });
+    await expect(log.getByRole("link", { name: "#7" })).toHaveAttribute("href", "https://github.com/acme/api/pull/7");
+    await expect(log.getByRole("link", { name: "#8" })).toHaveAttribute("href", "https://github.com/acme/web/pull/8");
+    await expect(log.getByRole("link", { name: "team/topic-x" })).toHaveAttribute("href", "https://github.com/acme/api/tree/team/topic-x");
+    await expect(log.getByRole("link", { name: "a1b2c3d" })).toHaveAttribute("href", "https://github.com/acme/web/commit/a1b2c3d");
+    await expect(log.getByRole("link", { name: "fyrd/own-1" })).toHaveAttribute("href", "https://github.com/acme/web/tree/fyrd/own-1");
+  });
+
   test("deep link opens the session; panes scroll on their own and the composer stays visible", async ({ page }) => {
     await page.goto("/#/sessions/session_b1");
     await expect(page.getByRole("heading", { name: "builder-prime-sieve" })).toBeVisible();
@@ -362,6 +381,27 @@ test.describe("Inbox", () => {
     await expect(log.getByText("Write the docs.")).toBeVisible();
     expect((await box(log)).height).toBeGreaterThan(collapsed);
     await expect(answer).toBeInViewport();
+  });
+});
+
+test.describe("Inbox links", () => {
+  test("the Inbox conversation links #N, branches and commits for a multi-repo session", async ({ page }) => {
+    const prUrl = "https://github.com/acme/api/pull/7";
+    const pr = { url: prUrl, number: 7, title: "T", state: "open", draft: false, checks: "passing", canMerge: true, head: "team/topic-x", base: "develop",
+      checksPassed: 0, checksFailed: 0, checksPending: 0, failingCheck: null, review: "none", mergeable: "mergeable", mergeState: "clean" } as const;
+    await mockApi(page, {
+      sessions: [session({ id: "session_b2", title: "builder-docs", repo: "acme/web", repos: ["acme/web", "acme/api"], pullRequests: [prUrl] })],
+      listedPrs: [pr],
+      questions: [QUESTION],
+      transcripts: { session_b2: [item({ text: "PR #7 and #8, branch `team/topic-x` at a1b2c3d. Not a link: 1234567." })] },
+    });
+    await page.goto("/#/inbox");
+    const log = page.getByRole("log", { name: "Conversation" });
+    await expect(log.getByRole("link", { name: "#7" })).toHaveAttribute("href", "https://github.com/acme/api/pull/7");
+    await expect(log.getByRole("link", { name: "#8" })).toHaveAttribute("href", "https://github.com/acme/web/pull/8");
+    await expect(log.getByRole("link", { name: "team/topic-x" })).toHaveAttribute("href", "https://github.com/acme/api/tree/team/topic-x");
+    await expect(log.getByRole("link", { name: "a1b2c3d" })).toHaveAttribute("href", "https://github.com/acme/web/commit/a1b2c3d");
+    await expect(log.getByRole("link")).toHaveCount(4);
   });
 });
 

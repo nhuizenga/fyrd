@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { refUrl, remarkAutolink, type RepoRefs } from "./autolink";
+import { refUrl, refsForSession, remarkAutolink, type RepoRefs } from "./autolink";
 
 const ONE: RepoRefs = { repos: ["acme/sieve"], branches: ["fyrd/foo-1", "main", "release-2"], pullRequests: [] };
 const GH = "https://github.com/acme/sieve";
@@ -43,9 +43,19 @@ describe("#N pull request references", () => {
   it("does not guess a repo without context", () => {
     expect(links("#12", { repos: [], branches: [], pullRequests: [] })).toEqual([]);
   });
-  it("with several repos, uses the PR URL that has the number, else nothing", () => {
+  it("with several repos, uses the repo whose session PR has the number, else the primary repo", () => {
     const refs: RepoRefs = { repos: ["acme/a", "acme/b"], branches: [], pullRequests: ["https://github.com/acme/b/pull/7"] };
-    expect(links("#7 and #8", refs)).toEqual([["#7", "https://github.com/acme/b/pull/7"]]);
+    expect(links("#7 and #8", refs)).toEqual([["#7", "https://github.com/acme/b/pull/7"], ["#8", "https://github.com/acme/a/pull/8"]]);
+  });
+  it("with the same number in two repos, the primary one wins", () => {
+    const urls = ["https://github.com/acme/b/pull/7", "https://github.com/acme/a/pull/7"];
+    expect(links("#7", { repos: ["acme/a", "acme/b"], branches: [], pullRequests: urls })).toEqual([["#7", "https://github.com/acme/a/pull/7"]]);
+    expect(links("#7", { repos: ["acme/b", "acme/a"], branches: [], pullRequests: urls })).toEqual([["#7", "https://github.com/acme/b/pull/7"]]);
+  });
+  it("with no session repos, the repo of the newest PR is the primary", () => {
+    const refs: RepoRefs = { repos: [], branches: [], pullRequests: ["https://github.com/acme/a/pull/1", "https://github.com/acme/b/pull/2"] };
+    expect(links("#9", refs)).toEqual([["#9", "https://github.com/acme/b/pull/9"]]);
+    expect(links("#1", refs)).toEqual([["#1", "https://github.com/acme/a/pull/1"]]);
   });
 });
 
@@ -76,9 +86,50 @@ describe("branch names", () => {
   });
   it.each(["src/foo.ts", "docs/plans/x.md", "and/or", "docs/fyrd/foo", "github.com/acme/sieve", "https://github.com/fyrd/x", "a@fyrd/x", "fyrd/../x", "fyrd//x"])(
     "does not link %s", (t) => { expect(links(t)).toEqual([]); });
-  it("needs a repo and does not guess among several", () => {
+  it("needs a repo", () => {
     expect(links("fyrd/foo-1", { repos: [], branches: [], pullRequests: [] })).toEqual([]);
-    expect(links("fyrd/foo-1", { repos: ["a/b", "c/d"], branches: [], pullRequests: [] })).toEqual([]);
+  });
+});
+
+describe("several repositories", () => {
+  const MULTI: RepoRefs = {
+    repos: ["acme/a", "acme/b"],
+    branches: ["fyrd/mine"],
+    pullRequests: ["https://github.com/acme/b/pull/7", "https://github.com/acme/a/pull/3"],
+    prBranches: [
+      { url: "https://github.com/acme/b/pull/7", head: "fyrd/in-b", base: "develop" },
+      { url: "https://github.com/acme/a/pull/3", head: "fyrd/in-a", base: "main" },
+    ],
+  };
+  it("sends a branch to the repo whose PR has it as head or base", () => {
+    expect(links("fyrd/in-b and fyrd/in-a", MULTI)).toEqual([
+      ["fyrd/in-b", "https://github.com/acme/b/tree/fyrd/in-b"], ["fyrd/in-a", "https://github.com/acme/a/tree/fyrd/in-a"]]);
+    expect(refUrl("develop", MULTI, true)).toBe("https://github.com/acme/b/tree/develop");
+  });
+  it("sends a branch with no evidence, and any commit, to the primary repo", () => {
+    expect(links("fyrd/mine and fyrd/other", MULTI)).toEqual([
+      ["fyrd/mine", "https://github.com/acme/a/tree/fyrd/mine"], ["fyrd/other", "https://github.com/acme/a/tree/fyrd/other"]]);
+    expect(links("fixed in a1b2c3d", MULTI)).toEqual([["a1b2c3d", "https://github.com/acme/a/commit/a1b2c3d"]]);
+  });
+  it("links a PR head that has no known prefix, and not an ordinary word", () => {
+    const refs: RepoRefs = { ...MULTI, prBranches: [{ url: "https://github.com/acme/b/pull/7", head: "team/topic-x" }] };
+    expect(links("on team/topic-x", refs)).toEqual([["team/topic-x", "https://github.com/acme/b/tree/team/topic-x"]]);
+    expect(links("on team/other", refs)).toEqual([]);
+    const word: RepoRefs = { ...MULTI, prBranches: [{ url: "https://github.com/acme/b/pull/7", base: "develop" }] };
+    expect(links("we develop it", word)).toEqual([]);
+  });
+  it("ignores a PR branch whose URL is not a pull request URL", () => {
+    expect(links("team/x", { ...MULTI, prBranches: [{ url: "https://evil.test/a/b/pull/1", head: "team/x" }] })).toEqual([]);
+  });
+});
+
+describe("refsForSession", () => {
+  const s = { repo: "a/b", branch: "x", pullRequests: ["https://github.com/a/b/pull/1"] };
+  it("falls back to the single repo and branch, and takes PR heads from statuses", () => {
+    const refs = refsForSession(s, (u) => (u.endsWith("/1") ? { head: "h", base: "main" } : undefined));
+    expect(refs).toMatchObject({ repos: ["a/b"], branches: ["x"], prBranches: [{ url: s.pullRequests[0], head: "h", base: "main" }] });
+    expect(refsForSession({ ...s, repos: ["c/d", "a/b"], branches: ["y", "z"] }).repos).toEqual(["c/d", "a/b"]);
+    expect(refsForSession({ repo: null, branch: null, pullRequests: [] })).toMatchObject({ repos: [], branches: [] });
   });
 });
 
