@@ -154,6 +154,39 @@ public sealed class GitHubApi(GitHubToken token, HttpClient http, IGitHubClient 
         return (query, variables, string.Join(", ", byRepo.Select(g => g.Key)), aliases);
     }
 
+    /// <summary>
+    /// <c>GET repos/{owner}/{repo}/git/ref/heads/{branch}</c>: the singular ref route matches the exact name (404 for a missing branch or
+    /// a mere prefix of one), where the plural one lists everything under a prefix. The path is built from the validated owner, repo
+    /// and branch, each branch segment percent-encoded, and the answer's own <c>ref</c> must be that exact branch.
+    /// </summary>
+    public async Task<bool> BranchExistsAsync(string repo, string branch, CancellationToken ct = default)
+    {
+        if (!GitHubRepo.IsValid(repo)) throw new GitHubException("Not a GitHub repo.");
+        if (!GitHubBranch.IsValid(branch)) throw new GitHubException("Not a branch name.");
+        if (!token.Present) throw new GitHubNotConfiguredException();
+        var parts = repo.Split('/');
+        var path = $"repos/{Uri.EscapeDataString(parts[0])}/{Uri.EscapeDataString(parts[1])}/git/ref/heads/"
+            + string.Join('/', branch.Split('/').Select(Uri.EscapeDataString));
+        using var req = new HttpRequestMessage(HttpMethod.Get, path);
+        req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token.Value);
+        HttpResponseMessage resp;
+        try { resp = await http.SendAsync(req, ct); }
+        catch (HttpRequestException e) { throw new GitHubException($"Could not reach GitHub: {e.Message}"); }
+        using (resp)
+        {
+            if (RateLimited(resp) is { } reset) throw new GitHubRateLimitException(reset);
+            if (resp.StatusCode is HttpStatusCode.NotFound) return false;
+            if (resp.StatusCode is HttpStatusCode.Unauthorized) throw new GitHubException("GitHub rejected the token (bad or expired).");
+            if (!resp.IsSuccessStatusCode) throw new GitHubException($"GitHub answered {(int)resp.StatusCode} for {repo}.");
+            try
+            {
+                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(ct));
+                return Str(doc.RootElement, "ref") == $"refs/heads/{branch}";
+            }
+            catch (JsonException) { throw new GitHubException("GitHub sent a response that is not JSON."); }
+        }
+    }
+
     public async Task MarkReadyAsync(string url, CancellationToken ct = default)
     {
         var (owner, repo, number) = PullRequestUrl.Parse(url);

@@ -567,4 +567,90 @@ public class GitHubApiTests
         Assert.Empty(await api.GetManyAsync([]));
         Assert.Empty(graph.Requests);
     }
+
+    [Fact]
+    public async Task BranchExists_ReadsTheExactRefRoute_WithEachSegmentEncoded_AndTheBearerToken()
+    {
+        var (api, graph, _) = Make();
+        graph.Then("""{"ref":"refs/heads/team/topic-x.1","object":{"sha":"abc"}}""");
+        Assert.True(await api.BranchExistsAsync("acme/widgets", "team/topic-x.1"));
+        var req = Assert.Single(graph.Requests).Request;
+        Assert.Equal(HttpMethod.Get, req.Method);
+        Assert.Equal("/repos/acme/widgets/git/ref/heads/team/topic-x.1", req.RequestUri!.AbsolutePath);
+        Assert.Equal("Bearer " + Secret, req.Headers.Authorization!.ToString());
+    }
+
+    [Fact]
+    public async Task BranchExists_404_IsFalse_AndAnAnswerForAnotherRefIsFalse()
+    {
+        var (api, graph, _) = Make();
+        graph.Then("""{"message":"Not Found"}""", HttpStatusCode.NotFound)
+             .Then("""[{"ref":"refs/heads/fyrd/a"}]""")
+             .Then("""{"ref":"refs/heads/fyrd/other"}""");
+        Assert.False(await api.BranchExistsAsync("acme/widgets", "fyrd/a"));
+        Assert.False(await api.BranchExistsAsync("acme/widgets", "fyrd/a"));
+        Assert.False(await api.BranchExistsAsync("acme/widgets", "fyrd/a"));
+    }
+
+    [Theory]
+    [InlineData("acme/widgets", "a/../b")]
+    [InlineData("acme/widgets", "a?x=1")]
+    [InlineData("acme/widgets", "a b")]
+    [InlineData("acme/widgets", "")]
+    [InlineData("acme/widgets/extra", "main")]
+    [InlineData("--repo=evil", "main")]
+    public async Task BranchExists_RefusesAnInvalidRepoOrName_WithoutACall(string repo, string branch)
+    {
+        var (api, graph, _) = Make();
+        await Assert.ThrowsAsync<GitHubException>(() => api.BranchExistsAsync(repo, branch));
+        Assert.Empty(graph.Requests);
+    }
+
+    [Fact]
+    public async Task BranchExists_RateLimit_And_ServerError_AreGitHubExceptions_NotLeakingTheToken()
+    {
+        var (api, graph, _) = Make();
+        graph.Then("{}", HttpStatusCode.Forbidden, new() { ["x-ratelimit-remaining"] = "0", ["x-ratelimit-reset"] = "1795000000" })
+             .Then("{}", HttpStatusCode.BadGateway)
+             .Then("not json");
+        await Assert.ThrowsAsync<GitHubRateLimitException>(() => api.BranchExistsAsync("acme/widgets", "main"));
+        var e = await Assert.ThrowsAsync<GitHubException>(() => api.BranchExistsAsync("acme/widgets", "main"));
+        Assert.Contains("502", e.Message);
+        Assert.DoesNotContain(Secret, e.Message);
+        await Assert.ThrowsAsync<GitHubException>(() => api.BranchExistsAsync("acme/widgets", "main"));
+    }
+
+    [Fact]
+    public async Task BranchExists_WithoutAToken_SendsNothing()
+    {
+        var (api, graph, _) = Make(token: null);
+        await Assert.ThrowsAsync<GitHubNotConfiguredException>(() => api.BranchExistsAsync("acme/widgets", "main"));
+        Assert.Empty(graph.Requests);
+    }
+
+    [Theory]
+    [InlineData("main", true)]
+    [InlineData("fyrd/builder-x_1.2", true)]
+    [InlineData("a/b/c", true)]
+    [InlineData("_x", true)]
+    [InlineData("", false)]
+    [InlineData("a//b", false)]
+    [InlineData("/a", false)]
+    [InlineData("a/", false)]
+    [InlineData("a..b", false)]
+    [InlineData("a.", false)]
+    [InlineData("a/b.lock", false)]
+    [InlineData("-a", false)]
+    [InlineData(".a", false)]
+    [InlineData("a b", false)]
+    [InlineData("a~1", false)]
+    [InlineData("a%2Fb", false)]
+    public void Branch_Validation(string name, bool ok) => Assert.Equal(ok, GitHubBranch.IsValid(name));
+
+    [Fact]
+    public void Branch_Validation_NameLength()
+    {
+        Assert.True(GitHubBranch.IsValid(new string('a', 200)));
+        Assert.False(GitHubBranch.IsValid(new string('a', 201)));
+    }
 }

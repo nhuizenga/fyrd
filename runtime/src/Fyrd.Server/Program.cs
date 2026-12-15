@@ -61,6 +61,7 @@ builder.Services.AddSingleton<IGitHub>(sp =>
     return new GitHubApi(token, sp.GetRequiredService<IHttpClientFactory>().CreateClient("github"), octokit, sp.GetRequiredService<TimeProvider>());
 });
 builder.Services.AddSingleton<GitHubSignIn>();
+builder.Services.AddSingleton(sp => new BranchLookup(sp.GetRequiredService<IGitHub>(), sp.GetRequiredService<TimeProvider>()));
 builder.Services.AddSingleton<IOwnerMessages, ClaudeCliOwnerMessages>();
 builder.Services.AddSingleton<IFiles>(sp => new ClaudeOAuthUploads(new HttpClient { Timeout = TimeSpan.FromMinutes(5) }, sp.GetRequiredService<ClaudeCredentials>(), ServerVersion.Current));
 builder.Services.AddSingleton<UploadStore>();
