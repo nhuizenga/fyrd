@@ -149,6 +149,14 @@ public interface IGitHub
         return found;
     }
 
+    /// <summary>
+    /// Whether the repo has a branch with exactly this name (a read-only REST call). Never sees a repo that failed
+    /// <see cref="GitHubRepo.IsValid"/> or a name that failed <see cref="GitHubBranch.IsValid"/>. A repo GitHub does not show to the
+    /// token reads as false. The default says it is unsupported; <see cref="GitHubApi"/> answers it.
+    /// </summary>
+    Task<bool> BranchExistsAsync(string repo, string branch, CancellationToken ct = default) =>
+        throw new GitHubException("Checking branches is not supported.");
+
     Task MarkReadyAsync(string url, CancellationToken ct = default);
     /// <summary>
     /// Squash-merges the PR. With <paramref name="headSha"/> GitHub merges only if the head is still that commit, so a push
@@ -159,10 +167,10 @@ public interface IGitHub
 
 public static partial class PullRequestUrl
 {
-    [GeneratedRegex(@"^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/pull/[0-9]+$")]
+    [GeneratedRegex(@"^https://github\.com/(?!\.{1,2}/)[A-Za-z0-9_.-]+/(?!\.{1,2}/)[A-Za-z0-9_.-]+/pull/[0-9]+$")]
     private static partial Regex Pattern();
 
-    /// <summary>Plain <c>https://github.com/{owner}/{repo}/pull/{n}</c> only, so nothing else ever reaches a query.</summary>
+    /// <summary>Plain <c>https://github.com/{owner}/{repo}/pull/{n}</c> only (owner and repo are never <c>.</c> or <c>..</c>), so nothing else ever reaches a query.</summary>
     public static bool IsValid(string? url) => url is not null && Pattern().IsMatch(url);
 
     /// <summary>
@@ -186,9 +194,32 @@ public static partial class PullRequestUrl
 
 public static partial class GitHubRepo
 {
-    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$")]
+    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9_.-]*/(?!\.{1,2}$)[A-Za-z0-9_.-]+$")]
     private static partial Regex Pattern();
 
-    /// <summary>Plain <c>{owner}/{repo}</c> only, so nothing else ever reaches a query.</summary>
+    /// <summary>Plain <c>{owner}/{repo}</c> only (neither segment may be <c>.</c> or <c>..</c>, which a URL path would normalise away), so nothing else ever reaches a query.</summary>
     public static bool IsValid(string? repo) => repo is not null && Pattern().IsMatch(repo);
+}
+
+public static partial class GitHubBranch
+{
+    /// <summary>The longest name accepted.</summary>
+    public const int MaxLength = 200;
+
+    [GeneratedRegex(@"^[A-Za-z0-9_][A-Za-z0-9._-]*$")]
+    private static partial Regex Segment();
+
+    /// <summary>
+    /// A plain branch name: at most <see cref="MaxLength"/> characters, `/`-separated segments that start with a letter, digit or
+    /// `_` and hold only letters, digits, `.`, `_` and `-`, none containing `..` or ending in `.` or `.lock`. The console applies the
+    /// same rules before it links a name (<c>console/src/autolink.ts</c>), so nothing else ever reaches a GitHub path.
+    /// </summary>
+    public static bool IsValid(string? name)
+    {
+        if (string.IsNullOrEmpty(name) || name.Length > MaxLength) return false;
+        foreach (var part in name.Split('/'))
+            if (!Segment().IsMatch(part) || part.Contains("..", StringComparison.Ordinal)
+                || part.EndsWith('.') || part.EndsWith(".lock", StringComparison.Ordinal)) return false;
+        return true;
+    }
 }

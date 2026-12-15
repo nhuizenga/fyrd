@@ -9,6 +9,113 @@ test.describe("Sessions", () => {
     await mockApi(page, { transcripts: { session_b1: longTranscript(), session_b2: docsTranscript() }, questions: [QUESTION] });
   });
 
+  test("PR numbers, commits and branches in messages link to the session's repository", async ({ page }) => {
+    const text = "Opened PR #12 (fixes #13) on `fyrd/foo-1`, see a1b2c3d and fyrd/bar-2. Not a link: 1234567 and src/a.ts, [kept #14](https://example.com).";
+    await mockApi(page, {
+      sessions: [session({ id: "session_l", title: "builder-links", repo: "acme/sieve", branch: "fyrd/foo-1", pullRequests: ["https://github.com/acme/sieve/pull/12"] })],
+      transcripts: { session_l: [item({ text })] },
+    });
+    await page.goto("/#/sessions/session_l");
+    const log = page.getByRole("log", { name: "Messages" });
+    const base = "https://github.com/acme/sieve";
+    await expect(log.getByRole("link", { name: "#12" })).toHaveAttribute("href", `${base}/pull/12`);
+    await expect(log.getByRole("link", { name: "#13" })).toHaveAttribute("href", `${base}/pull/13`);
+    await expect(log.getByRole("link", { name: "fyrd/foo-1" })).toHaveAttribute("href", `${base}/tree/fyrd/foo-1`);
+    await expect(log.getByRole("link", { name: "a1b2c3d" })).toHaveAttribute("href", `${base}/commit/a1b2c3d`);
+    await expect(log.getByRole("link", { name: "fyrd/bar-2" })).toHaveAttribute("href", `${base}/tree/fyrd/bar-2`);
+    await expect(log.getByRole("link", { name: "kept #14" })).toHaveAttribute("href", "https://example.com");
+    await expect(log.getByRole("link")).toHaveCount(6);
+  });
+
+  test("several repositories: references link to the repo the session's PRs and primary repo point at", async ({ page }) => {
+    const prUrl = "https://github.com/acme/api/pull/7";
+    const pr = { url: prUrl, number: 7, title: "T", state: "open", draft: false, checks: "passing", canMerge: true, head: "team/topic-x", base: "develop",
+      checksPassed: 0, checksFailed: 0, checksPending: 0, failingCheck: null, review: "none", mergeable: "mergeable", mergeState: "clean" } as const;
+    const text = "Done in #7, follow-up #8 on team/topic-x (a1b2c3d), see fyrd/own-1.";
+    await mockApi(page, {
+      sessions: [session({ id: "session_m", title: "builder-multi", repo: "acme/web", repos: ["acme/web", "acme/api"], branches: ["fyrd/own-1"], pullRequests: [prUrl] })],
+      listedPrs: [pr],
+      transcripts: { session_m: [item({ text })] },
+    });
+    await page.goto("/#/sessions/session_m");
+    const log = page.getByRole("log", { name: "Messages" });
+    await expect(log.getByRole("link", { name: "#7" })).toHaveAttribute("href", "https://github.com/acme/api/pull/7");
+    await expect(log.getByRole("link", { name: "#8" })).toHaveAttribute("href", "https://github.com/acme/web/pull/8");
+    await expect(log.getByRole("link", { name: "team/topic-x" })).toHaveAttribute("href", "https://github.com/acme/api/tree/team/topic-x");
+    await expect(log.getByRole("link", { name: "a1b2c3d" })).toHaveAttribute("href", "https://github.com/acme/web/commit/a1b2c3d");
+    await expect(log.getByRole("link", { name: "fyrd/own-1" })).toHaveAttribute("href", "https://github.com/acme/web/tree/fyrd/own-1");
+  });
+
+  test("branches that exist in the repo link once the server confirms them, path-like ones included; ordinary words and paths that are not branches do not", async ({ page }) => {
+    const text = "Pushed `team/topic-x`, alice/wip and my-topic. Merge into develop (or `develop`). Under directories: docs/x and src/a.ts, dependabot/npm_and_yarn/foo-1.2. Not branches: well-known.";
+    const { branchRequests } = await mockApi(page, {
+      sessions: [session({ id: "session_v", title: "builder-verify", repo: "acme/sieve", branch: "fyrd/foo-1" })],
+      transcripts: { session_v: [item({ text })] },
+      branches: { "acme/sieve": ["team/topic-x", "my-topic", "develop", "docs/x", "dependabot/npm_and_yarn/foo-1.2"] },
+    });
+    await page.goto("/#/sessions/session_v");
+    const log = page.getByRole("log", { name: "Messages" });
+    const base = "https://github.com/acme/sieve";
+    await expect(log.getByRole("link", { name: "team/topic-x" })).toHaveAttribute("href", `${base}/tree/team/topic-x`);
+    await expect(log.getByRole("link", { name: "my-topic" })).toHaveAttribute("href", `${base}/tree/my-topic`);
+    // `develop` links only as a code span; the plain word and a branch that does not exist stay text.
+    await expect(log.getByRole("link", { name: "develop" })).toHaveCount(1);
+    await expect(log.getByRole("link", { name: "develop" }).locator("code")).toHaveCount(1);
+    await expect(log.getByRole("link", { name: "alice/wip" })).toHaveCount(0);
+    // A name under a directory prefix or ending like an extension links when it exists; a file path that is no branch stays plain.
+    await expect(log.getByRole("link", { name: "docs/x" })).toHaveAttribute("href", `${base}/tree/docs/x`);
+    await expect(log.getByRole("link", { name: "dependabot/npm_and_yarn/foo-1.2" })).toHaveAttribute("href", `${base}/tree/dependabot/npm_and_yarn/foo-1.2`);
+    await expect(log.getByRole("link", { name: "src/a.ts" })).toHaveCount(0);
+    await expect(log.getByRole("link")).toHaveCount(5);
+    await expect(log.getByText("alice/wip")).toBeVisible();
+    // One batched request, for the candidates only (no plain ordinary words).
+    expect(branchRequests).toHaveLength(1);
+    expect(branchRequests[0].sessionId).toBe("session_v");
+    expect(branchRequests[0].names.sort()).toEqual([
+      "alice/wip", "dependabot/npm_and_yarn/foo-1.2", "develop", "docs/x", "my-topic", "src/a.ts", "team/topic-x", "well-known",
+    ]);
+  });
+
+  test("a session with no repository and no pull request makes no branch request", async ({ page }) => {
+    const { branchRequests } = await mockApi(page, {
+      sessions: [session({ id: "session_n", title: "builder-norepo", repo: null, branch: null })],
+      transcripts: { session_n: [item({ text: "Pushed team/topic-x and docs/x" })] },
+      branches: { "acme/sieve": ["team/topic-x"] },
+    });
+    await page.goto("/#/sessions/session_n");
+    const log = page.getByRole("log", { name: "Messages" });
+    await expect(log.getByText(/Pushed team\/topic-x/)).toBeVisible();
+    await page.waitForTimeout(800);
+    expect(branchRequests).toHaveLength(0);
+    await expect(log.getByRole("link")).toHaveCount(0);
+  });
+
+  test("a branch is linked in the repo of a multi-repo session that has it", async ({ page }) => {
+    await mockApi(page, {
+      sessions: [session({ id: "session_m2", title: "builder-multi2", repo: "acme/web", repos: ["acme/web", "acme/api"] })],
+      transcripts: { session_m2: [item({ text: "Pushed team/topic-y" })] },
+      branches: { "acme/web": [], "acme/api": ["team/topic-y"] },
+    });
+    await page.goto("/#/sessions/session_m2");
+    await expect(page.getByRole("log", { name: "Messages" }).getByRole("link", { name: "team/topic-y" }))
+      .toHaveAttribute("href", "https://github.com/acme/api/tree/team/topic-y");
+  });
+
+  test("when the branch check is unavailable the message renders as before, with no error shown", async ({ page }) => {
+    const { branchRequests } = await mockApi(page, {
+      sessions: [session({ id: "session_u", title: "builder-down", repo: "acme/sieve", branch: "fyrd/foo-1" })],
+      transcripts: { session_u: [item({ text: "Pushed team/topic-x, see #12 and fyrd/foo-1" })] },
+      branches: "unavailable",
+    });
+    await page.goto("/#/sessions/session_u");
+    const log = page.getByRole("log", { name: "Messages" });
+    await expect(log.getByRole("link", { name: "#12" })).toBeVisible();
+    await expect.poll(() => branchRequests.length).toBe(1);
+    await expect(log.getByText(/Pushed team\/topic-x/)).toBeVisible();
+    await expect(log.getByRole("link")).toHaveCount(2);
+    await expect(page.getByRole("alert")).toHaveCount(0);
+  });
+
   test("deep link opens the session; panes scroll on their own and the composer stays visible", async ({ page }) => {
     await page.goto("/#/sessions/session_b1");
     await expect(page.getByRole("heading", { name: "builder-prime-sieve" })).toBeVisible();
@@ -344,6 +451,40 @@ test.describe("Inbox", () => {
     await expect(log.getByText("Write the docs.")).toBeVisible();
     expect((await box(log)).height).toBeGreaterThan(collapsed);
     await expect(answer).toBeInViewport();
+  });
+});
+
+test.describe("Inbox links", () => {
+  test("the Inbox conversation links #N, branches and commits for a multi-repo session", async ({ page }) => {
+    const prUrl = "https://github.com/acme/api/pull/7";
+    const pr = { url: prUrl, number: 7, title: "T", state: "open", draft: false, checks: "passing", canMerge: true, head: "team/topic-x", base: "develop",
+      checksPassed: 0, checksFailed: 0, checksPending: 0, failingCheck: null, review: "none", mergeable: "mergeable", mergeState: "clean" } as const;
+    await mockApi(page, {
+      sessions: [session({ id: "session_b2", title: "builder-docs", repo: "acme/web", repos: ["acme/web", "acme/api"], pullRequests: [prUrl] })],
+      listedPrs: [pr],
+      questions: [QUESTION],
+      transcripts: { session_b2: [item({ text: "PR #7 and #8, branch `team/topic-x` at a1b2c3d. Not a link: 1234567." })] },
+    });
+    await page.goto("/#/inbox");
+    const log = page.getByRole("log", { name: "Conversation" });
+    await expect(log.getByRole("link", { name: "#7" })).toHaveAttribute("href", "https://github.com/acme/api/pull/7");
+    await expect(log.getByRole("link", { name: "#8" })).toHaveAttribute("href", "https://github.com/acme/web/pull/8");
+    await expect(log.getByRole("link", { name: "team/topic-x" })).toHaveAttribute("href", "https://github.com/acme/api/tree/team/topic-x");
+    await expect(log.getByRole("link", { name: "a1b2c3d" })).toHaveAttribute("href", "https://github.com/acme/web/commit/a1b2c3d");
+    await expect(log.getByRole("link")).toHaveCount(4);
+  });
+
+  test("the Inbox conversation links a branch the server confirms", async ({ page }) => {
+    await mockApi(page, {
+      sessions: [session({ id: "session_b2", title: "builder-docs", repo: "acme/web", repos: ["acme/web", "acme/api"] })],
+      questions: [QUESTION],
+      transcripts: { session_b2: [item({ text: "Pushed alice/wip and bob/other" })] },
+      branches: { "acme/web": ["bob/other"], "acme/api": [] },
+    });
+    await page.goto("/#/inbox");
+    const log = page.getByRole("log", { name: "Conversation" });
+    await expect(log.getByRole("link", { name: "bob/other" })).toHaveAttribute("href", "https://github.com/acme/web/tree/bob/other");
+    await expect(log.getByRole("link")).toHaveCount(1);
   });
 });
 

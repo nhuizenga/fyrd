@@ -27,6 +27,8 @@ import { useTranscript } from "../useTranscript";
 import { buildFyrds, isController } from "../fyrds";
 import { EMPTY_ORDER, canDrop, dropOn, moveBy, positionOf, type SessionOrder } from "../sessionOrder";
 import { MODEL_OPTIONS } from "../models";
+import { NO_REFS, refsForSession, type RepoRefs } from "../autolink";
+import { VerifiedRefs } from "../useVerifiedBranches";
 import type { ScreenProps } from "./ScreenProps";
 
 const COMPOSER_KEY = "fyrd.composerHeight";
@@ -341,6 +343,9 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
       await onChanged();
     });
   const selected = all.find((s) => s.id === selectedId) ?? null;
+  // What `#123`, branch names and commit hashes in the selected session's messages link to. Keyed by value so polls don't re-render the thread.
+  const refsKey = selected ? JSON.stringify(refsForSession(selected, (u) => prStatuses.find((p) => p.url === u) ?? state?.pullRequests?.[u])) : "";
+  const repoRefs = useMemo<RepoRefs>(() => (refsKey ? JSON.parse(refsKey) : NO_REFS), [refsKey]);
   const hasThread = selected !== null;
   // No token, or a bad one: there are no PR statuses or actions, only a note saying why.
   const gitHubNote = state?.gitHub
@@ -1024,14 +1029,16 @@ export default function SessionsScreen({ state, onChanged, routeId }: ScreenProp
                     Load earlier messages ({transcript.hiddenCount})
                   </Button>
                 )}
-                <Thread
-                  items={transcript.items}
-                  progress={transcript.progress}
-                  connected={transcript.connected}
-                  questions={pending}
-                  outgoing={outgoing}
-                  onChanged={onChanged}
-                />
+                <VerifiedRefs key={selected.id} sessionId={selected.id} refs={repoRefs}>
+                  <Thread
+                    items={transcript.items}
+                    progress={transcript.progress}
+                    connected={transcript.connected}
+                    questions={pending}
+                    outgoing={outgoing}
+                    onChanged={onChanged}
+                  />
+                </VerifiedRefs>
                 </div>
               </div>
               {composerDivider}

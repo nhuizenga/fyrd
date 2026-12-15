@@ -264,6 +264,29 @@ internal static partial class HubEndpoints
                 }));
             }));
 
+        // Which of some candidate branch names exist in the session's repos, so the console can link them (see BranchLookup).
+        // The caller supplies only names: the repos are the session's own (its repos and the repos of its PRs), read from the
+        // hub state here. A GitHub failure is not an error: the names it could not check are left out and `complete` is false.
+        group.MapGet("/sessions/{id}/branches", (string id, HttpRequest request, HubState state, IGitHub github, BranchLookup lookup, CancellationToken ct) =>
+            InHub(id, state, async (session, _) =>
+            {
+                if (!github.Configured) return NotConfigured();
+                var raw = request.Query["names"];
+                if (raw.Sum(v => v?.Length ?? 0) > BranchLookup.MaxNames * (GitHubBranch.MaxLength + 1))
+                    return Bad("Too many branch names.");
+                var names = raw.SelectMany(v => (v ?? "").Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                    .Distinct(StringComparer.Ordinal).ToList();
+                if (names.Count == 0) return Bad("names is required: a comma-separated list of branch names.");
+                if (names.Count > BranchLookup.MaxNames) return Bad($"At most {BranchLookup.MaxNames} branch names per request.");
+                if (names.Any(n => !GitHubBranch.IsValid(n))) return Bad("A branch name is not a plain branch name (letters, digits, . _ - and /, at most 200 characters).");
+                if (!lookup.TryAcquire(session.Id))
+                    return Results.Problem("Too many branch checks; try again in a minute.", statusCode: StatusCodes.Status429TooManyRequests);
+                var repos = (session.Repos.Count > 0 ? session.Repos : session.Repo is { } r ? [r] : [])
+                    .Concat(session.PullRequests.Where(PullRequestUrl.IsValid).Select(u => PullRequestUrl.Parse(u)).Select(p => $"{p.Owner}/{p.Repo}"));
+                var found = await lookup.FindAsync(repos, names, ct);
+                return Results.Ok(new { repos = found.Repos, complete = found.Complete });
+            }));
+
         group.MapPost("/sessions/{id}/pull-requests/ready", (string id, PrBody? body, HubState state, IGitHub github, OwnedPullRequests owned, CancellationToken ct) =>
             PrAction(id, body, state, github, owned, ct, async (url, current) =>
             {

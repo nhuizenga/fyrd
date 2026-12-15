@@ -71,6 +71,13 @@ export const exportUrl = (sessionId: string) => `/api/hub/sessions/${enc(session
 export const archiveSession = (sessionId: string) => call<void>("POST", `/api/hub/sessions/${enc(sessionId)}/archive`);
 export const pullRequests = (sessionId: string) =>
   call<PullRequestStatus[]>("GET", `/api/hub/sessions/${enc(sessionId)}/pull-requests`);
+/**
+ * Which of `names` exist as branches in the session's repos (the server picks the repos). `repos` maps each repo to the existing
+ * names; `complete` is false when some name could not be checked, so an absent name then means unknown.
+ */
+export const branches = (sessionId: string, names: string[]) =>
+  call<{ repos: Record<string, string[]>; complete: boolean }>(
+    "GET", `/api/hub/sessions/${enc(sessionId)}/branches?names=${names.map(enc).join(",")}`);
 export const markPrReady = (sessionId: string, url: string) =>
   call<void>("POST", `/api/hub/sessions/${enc(sessionId)}/pull-requests/ready`, { url });
 /** `force` skips the stack merge-order guard ("Merge this only anyway"); the server refuses a PR with PRs stacked on it without it. */

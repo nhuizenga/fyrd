@@ -591,6 +591,24 @@ it("switching sessions closes the old stream", async () => {
   expect(FakeEventSource.latest().url).toBe("/api/hub/sessions/b/stream");
 });
 
+it("verified branches do not carry over when the session changes: the next session asks again, for its own repos", async () => {
+  vi.mocked(api.branches).mockImplementation(async (id): Promise<{ repos: Record<string, string[]>; complete: boolean }> =>
+    id === "s1" ? { repos: { "acme/a": [] }, complete: true } : { repos: { "acme/b": ["team/x"] }, complete: true });
+  renderScreen(hubState({ sessions: [
+    session({ id: "s1", title: "alpha-1", repo: "acme/a", repos: ["acme/a"] }),
+    session({ id: "s2", title: "beta-2", repo: "acme/b", repos: ["acme/b"] }),
+  ] }));
+  await userEvent.click(screen.getByRole("button", { name: /^(?!Archive|Rename|Export|Move).*alpha-1/ }));
+  FakeEventSource.latest().emit("item", item({ text: "on team/x" }));
+  await vi.waitFor(() => expect(api.branches).toHaveBeenCalledWith("s1", ["team/x"]));
+  expect(screen.queryByRole("link", { name: "team/x" })).toBeNull();
+
+  await userEvent.click(screen.getByRole("button", { name: /^(?!Archive|Rename|Export|Move).*beta-2/ }));
+  FakeEventSource.latest().emit("item", item({ text: "on team/x" }));
+  await vi.waitFor(() => expect(api.branches).toHaveBeenCalledWith("s2", ["team/x"]));
+  expect(await screen.findByRole("link", { name: "team/x" })).toHaveAttribute("href", "https://github.com/acme/b/tree/team/x");
+});
+
 it("duplicate items are shown once", async () => {
   renderScreen(two());
   await userEvent.click(screen.getByRole("button", { name: /^(?!Archive|Rename|Export|Move).*alpha-1/ }));

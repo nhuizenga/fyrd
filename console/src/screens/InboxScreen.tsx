@@ -1,12 +1,14 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Alert, Button, Text } from "@servicetitan/anvil2";
 import * as api from "../api";
 import Composer from "../components/Composer";
 import QuestionGroup from "../components/QuestionGroup";
 import ThreadItem from "../components/ThreadItem";
+import { NO_REFS, refsForSession, type RepoRefs } from "../autolink";
+import { VerifiedRefs } from "../useVerifiedBranches";
 import { relativeTime } from "../time";
 import { navigate } from "../route";
-import type { HubNotification, HubQuestion, HubSessionView } from "../types";
+import type { HubNotification, HubQuestion, HubSessionView, HubState } from "../types";
 import { useTranscript } from "../useTranscript";
 import type { ScreenProps } from "./ScreenProps";
 
@@ -14,7 +16,12 @@ import type { ScreenProps } from "./ScreenProps";
  * The session's live conversation. Collapsed it shows only the last few lines; expanded it scrolls on its own,
  * so the response below stays in view. The pending question itself is left out: the answer buttons show it.
  */
-function Conversation({ sessionId, pendingToolUseIds }: { sessionId: string; pendingToolUseIds: Set<string> }) {
+function Conversation({ sessionId, pendingToolUseIds, session, pullRequests }: {
+  sessionId: string; pendingToolUseIds: Set<string>; session: HubSessionView | undefined; pullRequests: HubState["pullRequests"];
+}) {
+  // What `#123`, branches and commits link to: the session's repos, branches and PRs, as in the Sessions screen. Keyed by value so polls don't re-render the log.
+  const refsKey = session ? JSON.stringify(refsForSession(session, (u) => pullRequests?.[u])) : "";
+  const refs = useMemo<RepoRefs>(() => (refsKey ? JSON.parse(refsKey) : NO_REFS), [refsKey]);
   const [expanded, setExpanded] = useState(false);
   const { items, connected, fault } = useTranscript(sessionId);
   const logRef = useRef<HTMLDivElement>(null);
@@ -36,7 +43,9 @@ function Conversation({ sessionId, pendingToolUseIds }: { sessionId: string; pen
       {fault && <Alert status="warning" title={fault} role="alert" />}
       <div ref={logRef} className={expanded ? "inbox-log inbox-log-expanded" : "inbox-log"} role="log" aria-label="Conversation">
         {shown.length === 0 && <Text subdued size="small">{connected ? "No messages yet." : "Loading…"}</Text>}
-        {shown.map((item) => <ThreadItem key={item.key} item={item} pending={[]} onChanged={() => {}} />)}
+        <VerifiedRefs key={sessionId} sessionId={sessionId} refs={refs}>
+          {shown.map((item) => <ThreadItem key={item.key} item={item} pending={[]} onChanged={() => {}} />)}
+        </VerifiedRefs>
       </div>
       {shown.length > 0 && (
         <div>
@@ -49,15 +58,15 @@ function Conversation({ sessionId, pendingToolUseIds }: { sessionId: string; pen
   );
 }
 
-function RequestCard({ group, session, onChanged }: {
-  group: HubQuestion[]; session: HubSessionView | undefined; onChanged: ScreenProps["onChanged"];
+function RequestCard({ group, session, pullRequests, onChanged }: {
+  group: HubQuestion[]; session: HubSessionView | undefined; pullRequests: HubState["pullRequests"]; onChanged: ScreenProps["onChanged"];
 }) {
   const first = group[0];
   const meta = [first.sessionTitle, session?.repo, `asked ${relativeTime(first.askedAt)}`].filter(Boolean).join(" · ");
   return (
     <section className="card" aria-label={`Question from ${first.sessionTitle}`}>
       <Text variant="body" size="small" subdued>{meta}</Text>
-      <Conversation sessionId={first.sessionId} pendingToolUseIds={new Set(group.map((q) => q.toolUseId))} />
+      <Conversation sessionId={first.sessionId} pendingToolUseIds={new Set(group.map((q) => q.toolUseId))} session={session} pullRequests={pullRequests} />
       <QuestionGroup
         group={group}
         onChanged={onChanged}
@@ -71,8 +80,8 @@ function RequestCard({ group, session, onChanged }: {
  * A session waiting on a plain-text question. Replying sends an ordinary message (it is not an AskUserQuestion answer) and
  * clears the card; Dismiss clears it without replying.
  */
-function NotificationCard({ n, session, onChanged }: {
-  n: HubNotification; session: HubSessionView | undefined; onChanged: ScreenProps["onChanged"];
+function NotificationCard({ n, session, pullRequests, onChanged }: {
+  n: HubNotification; session: HubSessionView | undefined; pullRequests: HubState["pullRequests"]; onChanged: ScreenProps["onChanged"];
 }) {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -98,7 +107,7 @@ function NotificationCard({ n, session, onChanged }: {
     <section className="card" aria-label={`Notification from ${n.sessionTitle}`}>
       <Text variant="body" size="small" subdued>{meta}</Text>
       <Text variant="headline" el="h3" size="small">{n.headline}</Text>
-      <Conversation sessionId={n.sessionId} pendingToolUseIds={new Set()} />
+      <Conversation sessionId={n.sessionId} pendingToolUseIds={new Set()} session={session} pullRequests={pullRequests} />
       {error && <Alert status="danger" title={error} role="alert" />}
       <Composer
         key={n.sessionId}
@@ -138,10 +147,10 @@ export default function InboxScreen({ state, onChanged }: ScreenProps) {
       ) : (
         <>
           {[...groups.entries()].map(([key, g]) => (
-            <RequestCard key={key} group={g} session={state?.sessions.find((s) => s.id === g[0].sessionId)} onChanged={onChanged} />
+            <RequestCard key={key} group={g} session={state?.sessions.find((s) => s.id === g[0].sessionId)} pullRequests={state?.pullRequests} onChanged={onChanged} />
           ))}
           {notifications.map((n) => (
-            <NotificationCard key={n.id} n={n} session={state?.sessions.find((s) => s.id === n.sessionId)} onChanged={onChanged} />
+            <NotificationCard key={n.id} n={n} session={state?.sessions.find((s) => s.id === n.sessionId)} pullRequests={state?.pullRequests} onChanged={onChanged} />
           ))}
         </>
       )}

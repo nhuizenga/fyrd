@@ -61,6 +61,22 @@ public sealed class FakeGitHub : IGitHub
         return Task.CompletedTask;
     }
 
+    /// <summary>The branches that exist, as <c>owner/repo:branch</c> (repo as the caller spelled it).</summary>
+    public HashSet<string> Branches { get; } = [];
+
+    /// <summary>Every branch check made, as <c>owner/repo:branch</c>.</summary>
+    public List<string> BranchChecks { get; } = [];
+
+    /// <summary>When set, every branch check throws it.</summary>
+    public Exception? BranchFailure { get; set; }
+
+    public Task<bool> BranchExistsAsync(string repo, string branch, CancellationToken ct = default)
+    {
+        lock (BranchChecks) BranchChecks.Add($"{repo}:{branch}");
+        if (BranchFailure is not null) throw BranchFailure;
+        return Task.FromResult(Branches.Contains($"{repo}:{branch}"));
+    }
+
     public List<string?> MergedShas { get; } = [];
 
     public Task MergeAsync(string url, string? headSha = null, CancellationToken ct = default)
