@@ -67,6 +67,15 @@ describe("commit hashes", () => {
     expect(links(`at ${long}`)).toEqual([[long, `${GH}/commit/${long}`]]);
     expect(links("a".repeat(40))).toEqual([["a".repeat(40), `${GH}/commit/${"a".repeat(40)}`]]);
   });
+  it("links both halves of a commit range, and a hash after a colon", () => {
+    expect(links("see abc1234..def5678 now")).toEqual([["abc1234", `${GH}/commit/abc1234`], ["def5678", `${GH}/commit/def5678`]]);
+    expect(links("abc1234...def5678.")).toEqual([["abc1234", `${GH}/commit/abc1234`], ["def5678", `${GH}/commit/def5678`]]);
+    expect(run("a abc1234..def5678!").map(([t]) => t).join("")).toBe("a abc1234..def5678!");
+    expect(links("sha:abc1234")).toEqual([["abc1234", `${GH}/commit/abc1234`]]);
+    expect(links("commit:abc1234,")).toEqual([["abc1234", `${GH}/commit/abc1234`]]);
+  });
+  it.each(["http://host:1234567", "host:1234567", "a@abc1234", "a@b.c:abc1234x", "abc1234..1234567", "abc1234..x", "1234567..9876543", "a:b/c-1", "fe80::1"])(
+    "does not link a port, an email or a non-commit range: %s", (t) => { expect(links(t)).toEqual([]); });
   it.each(["1234567", "deadbeef", "decade", "abcdef", "a1b2c3", "a1b2c3d4e5f6a", "1e100000", "A1B2C3D", "a1b2c3d-foo", "v1.a1b2c3d", "x/a1b2c3d"])(
     "does not link %s", (t) => { expect(links(t)).toEqual([]); });
 });

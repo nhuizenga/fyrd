@@ -46,7 +46,7 @@ test.describe("Sessions", () => {
     await expect(log.getByRole("link", { name: "fyrd/own-1" })).toHaveAttribute("href", "https://github.com/acme/web/tree/fyrd/own-1");
   });
 
-  test("branches that exist in the repo link once the server confirms them; ordinary words and paths do not", async ({ page }) => {
+  test("branches that exist in the repo link once the server confirms them, path-like ones included; ordinary words and paths that are not branches do not", async ({ page }) => {
     const text = "Pushed `team/topic-x`, alice/wip and my-topic. Merge into develop (or `develop`). Under directories: docs/x and src/a.ts, dependabot/npm_and_yarn/foo-1.2. Not branches: well-known.";
     const { branchRequests } = await mockApi(page, {
       sessions: [session({ id: "session_v", title: "builder-verify", repo: "acme/sieve", branch: "fyrd/foo-1" })],

@@ -1,12 +1,17 @@
 import { createContext, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import * as api from "./api";
-import { RepoLinkContext, pathLike, type RepoRefs } from "./autolink";
+import { RepoLinkContext, pathLike, repoCount, type RepoRefs } from "./autolink";
 
 /** Where `Markdown` offers the names that look like branches but are not known (`branchCandidate` in autolink.ts). */
 export const BranchCandidatesContext = createContext<((names: string[]) => void) | null>(null);
 
 /** Names per request: the server's limit. */
 const BATCH = 30;
+/** The server checks at most this many (name, repo) pairs per request and at most this many repos; the rest of a request is reported incomplete. */
+const SERVER_LOOKUPS = 60;
+const SERVER_REPOS = 4;
+/** Names per request for a session with `repos` repos: all of them are checked in every repo, so a request is never cut (floor(60 / repos), at most 30). */
+const batchSize = (repos: number) => Math.min(BATCH, Math.floor(SERVER_LOOKUPS / Math.min(SERVER_REPOS, Math.max(1, repos))));
 /** The most names one session view ever sends, so a long conversation cannot turn into a stream of GitHub lookups. */
 const MAX_SENT = 150;
 /** Of those, at most this many may be file-path-like names (`pathLike`): they are sent after the other names, and cannot use up the cap. */
@@ -31,12 +36,14 @@ export function VerifiedRefs({ sessionId, refs, children }: { sessionId: string;
     sent: 0,
     sentPath: 0,
     hasRepos: false,
+    repos: 1,
     timer: undefined as ReturnType<typeof setTimeout> | undefined,
     inflight: false,
     alive: true,
   });
 
   s.current.hasRepos = refs.repos.length > 0 || refs.pullRequests.length > 0;
+  s.current.repos = repoCount(refs);
 
   const flush = useCallback(async () => {
     const st = s.current;
@@ -45,7 +52,7 @@ export function VerifiedRefs({ sessionId, refs, children }: { sessionId: string;
     if (st.inflight) return; // the running request schedules the next one
     // Names that are not file-path-like go first.
     const queue = [...st.pending].sort((a, b) => Number(pathLike(a)) - Number(pathLike(b)));
-    const batch = queue.slice(0, BATCH);
+    const batch = queue.slice(0, batchSize(st.repos));
     for (const n of batch) st.pending.delete(n);
     st.inflight = true;
     st.sent += batch.length;

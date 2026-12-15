@@ -53,6 +53,20 @@ describe("VerifiedRefs", () => {
     expect(vi.mocked(api.branches).mock.calls.map((c) => c[1].length)).toEqual([30, 10]);
   });
 
+  it("with several repos asks floor(60 / repos) names at a time, so the server's 60 checks cover every name in every repo", async () => {
+    vi.mocked(api.branches).mockResolvedValue({ repos: {}, complete: true });
+    const refs: RepoRefs = { repos: ["acme/a", "acme/b", "acme/c"], branches: [], pullRequests: [] };
+    render(
+      <VerifiedRefs sessionId="s1" refs={refs}>
+        <Markdown text={Array.from({ length: 45 }, (_, i) => `team/n${i}`).join(" ")} />
+      </VerifiedRefs>,
+    );
+    await tick(DEBOUNCE_MS);
+    await tick(DEBOUNCE_MS);
+    await tick(DEBOUNCE_MS);
+    expect(vi.mocked(api.branches).mock.calls.map((c) => c[1].length)).toEqual([20, 20, 5]);
+  });
+
   it("does not ask again about a name it already has an answer for", async () => {
     vi.mocked(api.branches).mockResolvedValue({ repos: { "acme/sieve": [] }, complete: true });
     const { rerender } = render(ui(["team/one"]));

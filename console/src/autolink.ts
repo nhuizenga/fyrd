@@ -105,6 +105,11 @@ function indexOf(refs: RepoRefs): Index {
   return index;
 }
 
+/** How many distinct repos the session's data names (its own and its PR URLs'): what the server will check a name in. */
+export function repoCount(refs: RepoRefs): number {
+  return indexOf(refs).candidates.length;
+}
+
 /**
  * The repository a bare reference belongs to. Evidence first: a `#N` goes to a repo with a session PR numbered N, a branch to
  * a repo whose PR has it as head or base. Several repos with the evidence, or none: the primary repo (the first of the
@@ -138,7 +143,7 @@ export function refUrl(token: string, refs: RepoRefs, code = false): string | nu
   return r && path ? `${base(r)}/tree/${path}` : null;
 }
 
-/** The first path segments that are directories of a project: a name starting with one (`src/index.ts`, `docs/plans`) is `pathLike`, so it is sent to the existence check last and under its own cap, and links only when the server confirms such a branch exists. */
+/** The first path segments that are directories of a project: a name starting with one (`src/index.ts`, `docs/plans`) is `pathLike`, so it is sent to the existence check last and under its own cap, and links only when the server confirms such a branch exists (or it is already a known branch of the session: its own, or a PR head or base). */
 const PATH_ROOTS = new Set([
   "src", "docs", "doc", "console", "runtime", "skills", "tests", "test", "e2e", "lib", "bin", "api", "node_modules", "usr", "etc", "home",
   "tmp", "var", "opt", "dev", "proc", "public", "dist", "build", "scripts", "assets", "components", "screens", "plugins", "hooks",
@@ -151,7 +156,7 @@ const MAX_CANDIDATE = 100;
 /**
  * True for a candidate that may as well be a file path: its first segment is a project directory (`src/a.ts`, `docs/x`) or its last
  * segment ends in a 1-5 character extension (`a/b-1.2`, `index.ts`). Such names are still sent to the existence check (a branch can be
- * named so) and link only when the server confirms them, but they are the last to be sent and have their own smaller cap
+ * named so) and link only when the server confirms them (a known branch of the session, its own or a PR head or base, links at once without a check), but they are the last to be sent and have their own smaller cap
  * (`MAX_PATH_LIKE` in `useVerifiedBranches.tsx`), so file-path text cannot use up the candidates of ordinary branch names.
  */
 export function pathLike(name: string): boolean {
@@ -173,9 +178,13 @@ export function branchCandidate(token: string, refs: RepoRefs, code = false): st
   return /[-_.\d]/.test(token) ? token : null;
 }
 
+/** `abc1234..def5678` or `abc1234...def5678`: each half that is a commit links to its own commit. */
+const COMMIT_RANGE = /^([0-9a-f]{7,40})(\.{2,3})([0-9a-f]{7,40})$/;
+
 // Alternatives: owner/repo#N, #N, then any slash/dot/dash-joined token (a branch or hash, decided in code).
+// The third may follow a `:` (`sha:abc1234`, decided in code: only a commit or commit range links there, so `host:1234567` and `a:b/c` do not).
 const TOKEN = new RegExp(
-  String.raw`(?:(?<![\w/&#.@:-])([\w.-]+\/[\w.-]+#\d{1,7})(?!\w)|(?<![\w&/#])(#\d{1,7})(?!\w)|(?<![\w/.@:#&-])([\w.-]+(?:\/[\w.-]+)*))`,
+  String.raw`(?:(?<![\w/&#.@:-])([\w.-]+\/[\w.-]+#\d{1,7})(?!\w)|(?<![\w&/#])(#\d{1,7})(?!\w)|(?<![\w/.@#&-])([\w.-]+(?:\/[\w.-]+)*))`,
   "g",
 );
 
@@ -191,6 +200,23 @@ function splitText(value: string, refs: RepoRefs, collect?: Set<string>): Node[]
     let token = m[1] ?? m[2] ?? m[3];
     // A trailing dot or dash is punctuation (`fyrd/foo-1.`), not part of the name.
     token = token.replace(/[.-]+$/, "");
+    const range = m[3] ? COMMIT_RANGE.exec(token) : null;
+    const rangeOk = !!range && isCommit(range[1]) && isCommit(range[3]);
+    // After a `:` only a commit (or a range of two) links: ports are digits only, and isCommit needs a letter and a digit.
+    if (m[3] && value[m.index! - 1] === ":" && !isCommit(token) && !rangeOk) continue;
+    if (rangeOk) {
+      const u1 = refUrl(range![1], refs);
+      const u2 = refUrl(range![3], refs);
+      if (u1 && u2) {
+        const start = m.index!;
+        if (start > last) out.push({ type: "text", value: value.slice(last, start) });
+        out.push({ type: "link", url: u1, children: [{ type: "text", value: range![1] }] });
+        out.push({ type: "text", value: range![2] });
+        out.push({ type: "link", url: u2, children: [{ type: "text", value: range![3] }] });
+        last = start + token.length;
+        continue;
+      }
+    }
     const url = token ? refUrl(token, refs) : null;
     if (!url) {
       const c = collect && m[3] && token ? branchCandidate(token, refs) : null;
