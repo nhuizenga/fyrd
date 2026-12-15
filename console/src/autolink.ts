@@ -193,7 +193,7 @@ function commitRange(token: string, refs: RepoRefs): { a: string; dots: string; 
 }
 
 // Alternatives: owner/repo#N, #N, then any slash/dot/dash-joined token (a branch or hash, decided in code).
-// The third may follow a `:` (`sha:abc1234`, decided in code: only a commit or commit range links there, so `host:1234567` and `a:b/c` do not).
+// The third may follow a `:` (`sha:abc1234`, decided in code: only a commit or commit range links there and nothing after it is a candidate, so `host:1234567` and `a:b/c` do not).
 const TOKEN = new RegExp(
   String.raw`(?:(?<![\w/&#.@:-])([\w.-]+\/[\w.-]+#\d{1,7})(?!\w)|(?<![\w&/#])(#\d{1,7})(?!\w)|(?<![\w/.@#&-])([\w.-]+(?:\/[\w.-]+)*))`,
   "g",
@@ -212,7 +212,7 @@ function splitText(value: string, refs: RepoRefs, collect?: Set<string>): Node[]
     // A trailing dot or dash is punctuation (`fyrd/foo-1.`), not part of the name.
     token = token.replace(/[.-]+$/, "");
     const range = m[3] ? commitRange(token, refs) : null;
-    // After a `:` only a commit (or a range of two) links: ports are digits only, and isCommit needs a letter and a digit.
+    // After a `:` only a commit (or a range of two) links, and nothing after it is ever a candidate (commits never are): ports are digits only, and isCommit needs a letter and a digit.
     if (m[3] && value[m.index! - 1] === ":" && !isCommit(token) && !range) continue;
     if (range) {
       const start = m.index!;

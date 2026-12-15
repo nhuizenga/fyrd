@@ -264,6 +264,14 @@ public class BranchLookupTests
         var third = gh.Calls.Skip(before).ToList();
         Assert.Equal(BranchLookup.MaxLookupsPerCall, third.Count);
         Assert.All(Enumerable.Range(10, 10), i => Assert.All(repos, r => Assert.Contains((r, "b" + i), third)));
+
+        // Fourth call: the second call's b0..b9 and b20..b28 were checked longest ago now (acme/c:b29 is cached as found for 10 min),
+        // so they go before the third call's b10..b19; this fails when the stale order is dropped or reversed.
+        time.Advance(TimeSpan.FromSeconds(61));
+        before = gh.Calls.Count;
+        await l.FindAsync(repos, names);
+        var fourth = gh.Calls.Skip(before).ToList();
+        Assert.All(Enumerable.Range(20, 9), i => Assert.All(repos, r => Assert.Contains((r, "b" + i), fourth)));
     }
 
     [Fact]
