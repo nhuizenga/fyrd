@@ -25,7 +25,6 @@ test.describe("Sessions", () => {
     await expect(log.getByRole("link", { name: "fyrd/bar-2" })).toHaveAttribute("href", `${base}/tree/fyrd/bar-2`);
     await expect(log.getByRole("link", { name: "kept #14" })).toHaveAttribute("href", "https://example.com");
     await expect(log.getByRole("link")).toHaveCount(6);
-    await page.screenshot({ path: "/tmp/claude-0/s/053161648665/scratchpad/autolinks.png" });
   });
 
   test("deep link opens the session; panes scroll on their own and the composer stays visible", async ({ page }) => {
