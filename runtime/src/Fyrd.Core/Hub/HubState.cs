@@ -40,7 +40,7 @@ public sealed record HubSessionView(
     /// <summary>A child's tag naming the controller that owns it: <c>fyrd-parent-&lt;controllerSessionId&gt;</c>.</summary>
     public const string ParentTagPrefix = "fyrd-parent-";
 
-    /// <summary>The tag of a standing session (Tuner, Monitor): outside every swarm, never archived by a cascade.</summary>
+    /// <summary>The tag of a standing session (Tuner, Monitor): outside every fyrd, never archived by a cascade.</summary>
     public const string NoParentTag = "fyrd-parent-none";
 
     /// <summary>
@@ -49,7 +49,7 @@ public sealed record HubSessionView(
     /// </summary>
     public string? ParentId { get; init; }
 
-    /// <summary>A Tuner or Monitor kept outside swarms (see <see cref="IsStanding"/>).</summary>
+    /// <summary>A Tuner or Monitor kept outside fyrds (see <see cref="IsStanding"/>).</summary>
     public bool Standing { get; init; }
 
     /// <summary>A controller's launch summary (the first line of its instructions); null for other sessions.</summary>
@@ -61,7 +61,7 @@ public sealed record HubSessionView(
             .Select(t => t[ParentTagPrefix.Length..])
             .FirstOrDefault(IsSessionId);
 
-    /// <summary>Tagged <c>fyrd-parent-none</c>, or a <c>tuner</c> or <c>monitor</c> from before swarms (no parent tag at all).</summary>
+    /// <summary>Tagged <c>fyrd-parent-none</c>, or a <c>tuner</c> or <c>monitor</c> from before fyrds (no parent tag at all).</summary>
     public static bool IsStanding(string role, IEnumerable<string> tags)
     {
         var list = tags as IReadOnlyCollection<string> ?? tags.ToList();

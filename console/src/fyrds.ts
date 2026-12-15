@@ -1,7 +1,7 @@
 import type { ControllerLaunch, HubSessionView } from "./types";
 
 /** A controller and the sessions it owns (tagged `fyrd-parent-<its id>`). */
-export interface Swarm {
+export interface Fyrd {
   controller: HubSessionView;
   /** In the owner's saved order; the ones it doesn't hold first, by role, then by name. */
   children: HubSessionView[];
@@ -12,11 +12,11 @@ export interface Swarm {
 }
 
 /** The session list pane, top to bottom after the form and the search. */
-export interface SwarmTree {
+export interface FyrdTree {
   /** Launches no poll has listed yet: *starting…*, or failed until dismissed. */
   starting: ControllerLaunch[];
-  swarms: Swarm[];
-  /** Tuners and Monitors: outside every swarm. */
+  fyrds: Fyrd[];
+  /** Tuners and Monitors: outside every fyrd. */
   standing: HubSessionView[];
   /** Sessions with no live parent: legacy, hand-made, or whose parent tag names an unknown controller. */
   unassigned: HubSessionView[];
@@ -56,10 +56,10 @@ const inOrder = <T>(list: T[], idOf: (x: T) => string, rank: Map<string, number>
  * `needsInput` but does not move it. A search keeps a controller that matches by title or summary with all its
  * children, and a controller with a matching child with only its matching children.
  */
-export function buildSwarms(
+export function buildFyrds(
   sessions: HubSessionView[], launches: ControllerLaunch[], needsInput: (id: string) => boolean, search: string,
   order: string[] = [],
-): SwarmTree {
+): FyrdTree {
   const rank = new Map(order.map((id, i) => [id, i]));
   const sessionId = (s: HubSessionView) => s.id;
   const q = search.trim().toLowerCase();
@@ -77,13 +77,13 @@ export function buildSwarms(
     else unassigned.push(s);
   }
 
-  const swarms: Swarm[] = [];
+  const fyrds: Fyrd[] = [];
   for (const c of controllers) {
     const all = inOrder(childrenOf.get(c.id) ?? [], sessionId, rank, byRoleThenName);
     const own = matches(c.title) || matches(c.summary);
     const children = own ? all : all.filter((s) => matches(s.title));
     if (!own && children.length === 0) continue;
-    swarms.push({
+    fyrds.push({
       controller: c,
       children,
       needsInput: needsInput(c.id) || all.some((s) => needsInput(s.id)),
@@ -91,13 +91,13 @@ export function buildSwarms(
     });
   }
   const time = (t: string | null) => (t ? Date.parse(t) : -Infinity);
-  const byActivity = (a: Swarm, b: Swarm) =>
+  const byActivity = (a: Fyrd, b: Fyrd) =>
     time(b.lastActivity) - time(a.lastActivity)
     || a.controller.title.localeCompare(b.controller.title, undefined, { numeric: true, sensitivity: "base" });
 
   return {
     starting: launches.filter((l) => l.error !== null || l.sessionId === null || !listed.has(l.sessionId)),
-    swarms: inOrder(swarms, (sw) => sw.controller.id, rank, byActivity),
+    fyrds: inOrder(fyrds, (sw) => sw.controller.id, rank, byActivity),
     standing: inOrder(standing.filter((s) => matches(s.title)), sessionId, rank, byRoleThenName),
     unassigned: inOrder(unassigned.filter((s) => matches(s.title)), sessionId, rank, byRoleThenName),
   };

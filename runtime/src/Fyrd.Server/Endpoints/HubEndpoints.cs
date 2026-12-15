@@ -213,7 +213,7 @@ internal static partial class HubEndpoints
             })));
 
         // The console's trash button: archives the session; the next poll drops it from the list. A controller takes its
-        // swarm with it: every session the last poll listed as its child, at once rather than on the next pass. A child
+        // fyrd with it: every session the last poll listed as its child, at once rather than on the next pass. A child
         // that fails (or is already gone) is left to the poll's cascade.
         group.MapPost("/sessions/{id}/archive", (string id, HubState state, ICloudSessions cloud, CancellationToken ct) =>
             InHub(id, state, (session, sessions) => Cloud(async () =>

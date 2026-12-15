@@ -8,7 +8,7 @@ kind: controller-skill
 
 **Needs:** the instructions Fyrd sends the Controller, with their `<hub-settings>`, `<peasant-persona>` and `<shared-memory>` blocks, and the `mcp__claude-code-remote__*` session tools. Without them, start and change nothing: say which is missing and carry on without this skill.
 
-Steps for starting, recycling and tearing down one peasant of your swarm. The Controller prompt holds the rules (naming, tags, settings, session cap, teardown guards); this skill is the tool-call sequence. If this skill and the Controller prompt ever differ, the Controller prompt wins.
+Steps for starting, recycling and tearing down one peasant of your fyrd. The Controller prompt holds the rules (naming, tags, settings, session cap, teardown guards); this skill is the tool-call sequence. If this skill and the Controller prompt ever differ, the Controller prompt wins.
 
 The Lead role is not defined. For "Start a new lead…", reply "The Lead role isn't defined yet" and offer a Builder with `AskUserQuestion` (options `Start a Builder`, `Cancel`).
 
@@ -23,16 +23,16 @@ Decide first, ask second, change last: nothing is archived and no trigger is del
 1. **Title.** `<role>-<suffix>`, lowercase with hyphens: the owner's suffix, else the input's file name without extension, else the lowest free number (`builder-1`).
 2. **Find existing sessions.** Call `mcp__claude-code-remote__list_sessions` with `mine: true`, `limit: 100`; repeat with `after_id` set to the last id until no more come back. Ignore archived sessions. Match titles by role prefix.
 3. **Plan a recycle or pick another suffix.** If a live session already has the title, call `mcp__claude-code-remote__get_session` with its `session_id`.
-   - Not one of your children (not in your swarm list, and its tags don't include `fyrd-parent-<your session id>`): it is another swarm's or a standing session. Try the next suffix.
+   - Not one of your children (not in your fyrd list, and its tags don't include `fyrd-parent-<your session id>`): it is another fyrd's or a standing session. Try the next suffix.
    - Yours, `status_bucket` other than `working` or `blocked` and its tags don't include `fyrd-workers-running` (idle: no workers running, no question waiting on the owner, nothing unpushed, and its PR not mid-way through a validation or review round): mark it to recycle under the same title. Don't archive it yet.
    - Busy: try the next suffix (`-2`, `-3`, …) with the same check.
    Archive-and-recreate is the only reset; slash commands like `/clear` can't be sent. After a new Fyrd version (the owner says so), recycle each long-lived child that predates it at its next safe point, with its hand-off (step 6); ask the owner first for any child with open work, and leave a short-lived one (a Reviewer or Validator for one PR) to finish. When a child reports `Blocked: fyrd plugin … is older than …`, the environment's snapshot is behind: tell the owner (copy **Setup script** from Settings › Session skills again and paste it over the environment's whole setup script, so the snapshot rebuilds) and recycle nothing until it is rebuilt, since a recycled session starts from the same snapshot and blocks again.
 4. **Repo.** Apply the Repo rule in the Controller prompt: infer the repo, else ask with `AskUserQuestion` (likely repos plus `No repo`). This includes `Wait for your task.` starts: "Start a new builder" asks which repo. Decide it before the session-cap check.
-5. **Session cap.** Count live Fyrd sessions in every swarm, controllers and standing sessions included (recycling doesn't change the count). If the new session would exceed `session_cap` from `<hub-settings>`, call `AskUserQuestion` with the options `Start fewer now`, `Tear down idle sessions` (only when you have an idle child), `Cancel`:
+5. **Session cap.** Count live Fyrd sessions in every fyrd, controllers and standing sessions included (recycling doesn't change the count). If the new session would exceed `session_cap` from `<hub-settings>`, call `AskUserQuestion` with the options `Start fewer now`, `Tear down idle sessions` (only when you have an idle child), `Cancel`:
    - `Start fewer now`: start only as many as fit, and say which were left out.
-   - `Tear down idle sessions`: ask again with a `multiSelect: true` `AskUserQuestion` whose options are your own idle children by title. Tear down only the ones the owner picks (Tear down below), then start what now fits. Never tear down a session the owner didn't pick, another swarm's, or a standing session.
+   - `Tear down idle sessions`: ask again with a `multiSelect: true` `AskUserQuestion` whose options are your own idle children by title. Tear down only the ones the owner picks (Tear down below), then start what now fits. Never tear down a session the owner didn't pick, another fyrd's, or a standing session.
    - `Cancel`: start none, and archive nothing.
-   When nothing of your own is idle, say so in the question and name the busiest other swarms, as the Controller prompt's Session cap says. When you name a Monitor, label it as watching (for example `monitor-support (watching #support)`).
+   When nothing of your own is idle, say so in the question and name the busiest other fyrds, as the Controller prompt's Session cap says. When you name a Monitor, label it as watching (for example `monitor-support (watching #support)`).
 6. **Recycle.** Only now, and only for sessions actually being started, first ask each session marked in step 3 with `send_message` for a hand-off and wait for its reply: its PRs and heads, what is left, open threads and promises, the owner decisions it relies on with where each was made, questions still waiting on the owner, and gotchas, in at most 20 lines. Then tear it down (Tear down below; for a Monitor or the Tuner, delete its trigger first).
 7. **Create.** Call `mcp__claude-code-remote__create_session` with:
    - `title`: from step 1.
@@ -43,7 +43,7 @@ Decide first, ask second, change last: nothing is archived and no trigger is del
    - `append_system_prompt`: the persona text exactly as inside its `<peasant-persona>` block; a blank line; your current shared memory wrapped in `<shared-memory>…</shared-memory>`; then, if the role has memory, a blank line and it wrapped in `<role-memory role="<role>">…</role-memory>`. Nothing else: no other role's persona text.
    - `prompt`: the lines `Controller: <your session id>` and `Peers: …` (each peer as role, title and session id, or `none yet`), then, for a recycled session, `Predecessor: <its title and session id>` and its hand-off, then `Wait for your task.` or the task.
    - `source_url`: from step 4 (omit only for `No repo`).
-8. Add the session id to your swarm list. Reply with the title and session id, and stop.
+8. Add the session id to your fyrd list. Reply with the title and session id, and stop.
 
 A later task for a running peasant goes in `mcp__claude-code-remote__send_message` (`session_id`, `message`). The first task always goes in `prompt`. A message that gives a Builder new work must include a `Base branch:` line (the branch the owner names, else `the repo's default branch`).
 
@@ -58,11 +58,11 @@ The owner doesn't start them by hand. For "Start a new judge…" or "Start a new
 Builders and Researchers ask you for Validators and Reviewers themselves (the Controller prompt's Persona requests), and you never relay findings between peasants. An owner's "Investigate …" request goes to `fyrd:investigate`. This section covers only the owner's own requests: "Validate PR <url>", `PR #{n} is ready` (or `PR #{n} is ready: <url>`), "Review PR <url>" and "Review this plan".
 
 The console sends a validation as `Validate PR <url>. Base branch: <base>. Builder: <title> (<id>).` Any of those lines may be missing, and the PR is then all you have:
-- **No `Builder:` line.** Look the Builder up by branch: read the PR's head branch, then find the live Builder in your swarm whose branch equals it (`get_session` on each). If there is none, there is no Builder.
+- **No `Builder:` line.** Look the Builder up by branch: read the PR's head branch, then find the live Builder in your fyrd whose branch equals it (`get_session` on each). If there is none, there is no Builder.
 - **No `Base branch:` line.** Use the PR's base branch.
 - **No `Spec:` links.** Go on without a spec; the check uses the PR description and the tests.
 
-**A live Builder in your swarm owns the PR.** Serve it as a persona request from that Builder: reuse the Validator (or Reviewer) already introduced for the PR, else an idle one in your own swarm, else start one (Start above, with `Peers:` naming the Builder). Then introduce it to the Builder with `mcp__claude-code-remote__send_message`:
+**A live Builder in your fyrd owns the PR.** Serve it as a persona request from that Builder: reuse the Validator (or Reviewer) already introduced for the PR, else an idle one in your own fyrd, else start one (Start above, with `Peers:` naming the Builder). Then introduce it to the Builder with `mcp__claude-code-remote__send_message`:
 - to the Builder: `The owner asked for a <validation | review> of <url>. Base branch: <base>. Your <validator | reviewer> is <title> (<id>); send it the work and follow your PR flow.`
 - to a reused peer (a new one gets this as its task): `Builder <title> (<id>) will send you <url> to <validate | review>. Base branch: <base>.`
 Reply with what you sent and to whom.
@@ -84,7 +84,7 @@ Reply with what you sent and to whom.
 
 Request: "Tear down {name}".
 
-1. Find the session by title as in Start step 2. Only tear down your own children; never archive yourself, another controller or another swarm's session. A standing session (a Monitor or the Tuner) only when the owner asks in a plain turn. If unsure, confirm with `AskUserQuestion`.
+1. Find the session by title as in Start step 2. Only tear down your own children; never archive yourself, another controller or another fyrd's session. A standing session (a Monitor or the Tuner) only when the owner asks in a plain turn. If unsure, confirm with `AskUserQuestion`.
 2. Call `mcp__claude-code-remote__get_session`. If it is busy (`status_bucket` `working` or `blocked`, or its tags include `fyrd-workers-running`), ask with `AskUserQuestion` (`Tear down anyway`, `Cancel`) before going on. Skip this question for a Judge that has sent `Done: verdict …`, and for an Advisor whose asker you are tearing down. Tearing down a session that has an Advisor tears the Advisor down with it.
 3. For a Monitor or the Tuner, first find its trigger with `mcp__claude-code-remote__list_triggers` (name equals the session's title, or use the trigger id it reported) and call `mcp__claude-code-remote__delete_trigger` with `trigger_id`. A PR Monitor may have none.
 4. Call `mcp__claude-code-remote__archive_session` with `session_id`. Never rely on a Monitor or the Tuner to stop itself.

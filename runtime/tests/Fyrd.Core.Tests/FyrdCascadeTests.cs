@@ -3,7 +3,7 @@ using Fyrd.Core.Hub;
 
 namespace Fyrd.Core.Tests;
 
-public sealed class SwarmCascadeTests : IDisposable
+public sealed class FyrdCascadeTests : IDisposable
 {
     private const string P = "session_p";
     private static readonly DateTimeOffset T = new(2026, 12, 1, 14, 30, 0, TimeSpan.Zero);
@@ -12,12 +12,12 @@ public sealed class SwarmCascadeTests : IDisposable
     private readonly TempHome _home = new();
     private readonly FakeCloudSessions _cloud = new();
     private readonly ControllerRegistry _registry;
-    private readonly SwarmCascade _cascade;
+    private readonly FyrdCascade _cascade;
 
-    public SwarmCascadeTests()
+    public FyrdCascadeTests()
     {
         _registry = new ControllerRegistry(_home.Paths);
-        _cascade = new SwarmCascade(_cloud, _registry);
+        _cascade = new FyrdCascade(_cloud, _registry);
     }
 
     public void Dispose() => _home.Dispose();

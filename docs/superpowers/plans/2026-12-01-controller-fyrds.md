@@ -1,14 +1,14 @@
-# Controller Swarms Implementation Plan
+# Controller Fyrds Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Replace the single Controller with any number of Fyrd-launched controllers, each owning a swarm of child sessions (tagged `fyrd-parent-<id>`), with cascade archive, a launch registry, persona rewrites for direct peer work, and a nested console view.
+**Goal:** Replace the single Controller with any number of Fyrd-launched controllers, each owning a fyrd of child sessions (tagged `fyrd-parent-<id>`), with cascade archive, a launch registry, persona rewrites for direct peer work, and a nested console view.
 
 **Architecture:** The backend launches only controllers, in two steps (pty `claude --cloud` create with `--model/--name/--permission-mode`, then `claude -p --cloud <id>` with the opening prompt plus `<owner-instructions>`), records them in `hub/controllers.json`, and on every poll builds the tree from tags and archives children of gone controllers. Controllers create and introduce their own children with `create_session` / `send_message`; personas change so that workers ask their controller for other personas and talk to introduced peers directly. The console replaces the Controller row and persona groups with a new-controller form plus a controller → children tree.
 
 **Tech Stack:** .NET 10 (Fyrd.Core, Fyrd.Server, xUnit), React 19 + TypeScript 5.7 + vitest (console), Markdown persona skills, Node script for persona seed history.
 
-**Spec:** `docs/superpowers/specs/2026-12-01-controller-swarms-design.md` (§6.1 spike results are binding).
+**Spec:** `docs/superpowers/specs/2026-12-01-controller-fyrds-design.md` (§6.1 spike results are binding).
 
 ## Global Constraints
 
@@ -30,7 +30,7 @@
 2. **A transient failure reading a parent** (5xx, timeout, network) must archive nothing; the next pass retries (Task 5 test `Cascade_ParentLookupFails_ArchivesNothingAndReportsError`).
 3. **A session that tags itself `fyrd-role-controller`** shows as a controller in the tree but gets no privileges: its `scope: shared` memory still waits for approval and it keeps a spend limit (Task 4 test `Poll_TagOnlyController_ShownAsControllerButSharedMemoryWaits`, Task 6 test `Build_TagOnlyController_NotExempt`).
 4. **Step 2 of a launch fails after step 1 created the session**: no half-made controller is left running. The launch archives the new session best-effort, drops its registry entry, and the *starting…* row turns into an error row the owner can dismiss (Task 3 test `Launch_SendFails_ArchivesSessionDropsEntryAndRecordsError`).
-5. **Two launches in the same minute, or a search that matches only a child**: names stay unique (`-2`), and the search keeps the matching child visible under its controller (Task 3 test `Launch_TwoInSameMinute_GetDistinctNames`, Task 11 test `buildSwarms keeps a controller whose child matches the search`).
+5. **Two launches in the same minute, or a search that matches only a child**: names stay unique (`-2`), and the search keeps the matching child visible under its controller (Task 3 test `Launch_TwoInSameMinute_GetDistinctNames`, Task 11 test `buildFyrds keeps a controller whose child matches the search`).
 
 ---
 
@@ -173,7 +173,7 @@
   - `HubSessionView` gains init-only `string? ParentId` (null for controllers, for `fyrd-parent-none`, and with no tag), `bool Standing`, `string? Summary` (registry summary, controllers only); constants `ParentTagPrefix = "fyrd-parent-"`, `NoParentTag = "fyrd-parent-none"`.
   - `public static string? HubSessionView.ParentOf(IEnumerable<string> tags)` — first `fyrd-parent-<x>` with `x` matching `^session_[A-Za-z0-9]+$`; `none` and malformed values → null.
   - `public static bool HubSessionView.IsStanding(string role, IEnumerable<string> tags)` — tag `fyrd-parent-none`, or role `tuner`/`monitor` with no `fyrd-parent-` tag.
-  - `HubRunner` ctor: replace `ControllerManager controller` with `ControllerRegistry registry, ControllerManager launcher` (Task 5 adds an optional `SwarmCascade? cascade = null`).
+  - `HubRunner` ctor: replace `ControllerManager controller` with `ControllerRegistry registry, ControllerManager launcher` (Task 5 adds an optional `FyrdCascade? cascade = null`).
   - Private: `bool IsController(CloudSession s)` = `registry.Contains(s.Id) || tag fyrd-role-controller`; `bool IsPrivileged(CloudSession s)` = `registry.IsLaunched(s.Id)`; `Role` returns `"controller"` when `IsController`.
   - `internal IReadOnlySet<string> LiveControllers` (ids of listed, non-archived controllers this pass) — exposed for Task 5/6.
 
@@ -196,16 +196,16 @@
 ### Task 5: Cascade archive
 
 **Files:**
-- Create: `runtime/src/Fyrd.Core/Hub/SwarmCascade.cs`
+- Create: `runtime/src/Fyrd.Core/Hub/FyrdCascade.cs`
 - Modify: `runtime/src/Fyrd.Core/Hub/HubRunner.cs` (call it after publish, inside the post-publish try loop)
-- Test: `runtime/tests/Fyrd.Core.Tests/SwarmCascadeTests.cs`, one integration test in `HubRunnerTests.cs`
+- Test: `runtime/tests/Fyrd.Core.Tests/FyrdCascadeTests.cs`, one integration test in `HubRunnerTests.cs`
 
 **Interfaces:**
 - Consumes: `ControllerRegistry`, `HubSessionView.ParentOf/IsStanding` (Task 4).
 - Produces:
   ```csharp
   public sealed record CascadeResult(IReadOnlyList<string> Archived, IReadOnlyList<string> DroppedControllers, string? Error);
-  public sealed class SwarmCascade(ICloudSessions cloud, ControllerRegistry registry)
+  public sealed class FyrdCascade(ICloudSessions cloud, ControllerRegistry registry)
   {
       /// listed: this pass's non-archived sessions with their role; liveControllers: controllers read as live;
       /// goneControllers: registered ids this pass already read as archived or 404.
@@ -225,7 +225,7 @@
   - `Cascade_AllChildrenArchived_DropsParentFromRegistry`; `Cascade_ChildArchiveFails_KeepsParentForNextPass`.
   - `Cascade_GoneParentWithNoChildren_Dropped`.
   - `HubRunnerTests.Poll_ControllerArchivedOnClaudeAi_ArchivesChildrenAndDropsIt` (end-to-end through `PollOnceAsync`).
-- [ ] **Step 2: Run** `dotnet test runtime/Fyrd.sln --filter "FullyQualifiedName~SwarmCascadeTests|FullyQualifiedName~Poll_ControllerArchivedOnClaudeAi"` — expect FAIL.
+- [ ] **Step 2: Run** `dotnet test runtime/Fyrd.sln --filter "FullyQualifiedName~FyrdCascadeTests|FullyQualifiedName~Poll_ControllerArchivedOnClaudeAi"` — expect FAIL.
 - [ ] **Step 3: Implement** `RunAsync`: cache per parent id for the call; only parents with `registry.Contains` are looked up; 404 or `archived` = gone. After children, `registry.Remove` every gone registered id whose children all archived (or that had none). Wire into `HubRunner` and `Program.cs` DI (Task 7 registers it; until then construct it in `HubRunner` when null).
 - [ ] **Step 4: Run** the filter — expect PASS.
 - [ ] **Step 5: Commit** `git commit -m "Archive a gone controller's children on the poll"`
@@ -269,7 +269,7 @@
   - `GET /api/hub/state`: no `controller` field; new `launches: ControllerLaunch[]` (camelCase).
   - `POST /api/hub/sessions/{id}/archive`: for a session whose view role is `controller`, archive it, then each `state.Sessions` view with `ParentId == id` (404 ignored, other failures skipped for the poll to retry); `204`.
   - Removed: `POST /api/hub/controller`, `/controller/create`, `/controller/retire`, `NoController`, `ControllerBusyException` catch. `Cloud()` maps `SessionCapException` → 409.
-- DI: `AddSingleton<ControllerRegistry>()`, `AddSingleton<SwarmCascade>()`, `ControllerManager` and `CostGuard` with new ctors.
+- DI: `AddSingleton<ControllerRegistry>()`, `AddSingleton<FyrdCascade>()`, `ControllerManager` and `CostGuard` with new ctors.
 
 - [ ] **Step 1: Write failing tests** (delete `State_*Controller*`, `Controller_Find_*`, `Controller_Retire_*`; keep `Controller_Recreate_RouteRemoved` style for the three old routes → 404/405):
   - `Controllers_Post_Returns202WithPendingIdAndName`.
@@ -278,7 +278,7 @@
   - `[Theory] Controllers_Post_BadBody_400` (missing model, blank instructions).
   - `State_HasLaunches_NoControllerField`.
   - `Launch_Dismiss_204ThenGoneFromState`; `Launch_Dismiss_Unknown_404`.
-  - `Archive_Controller_ArchivesItThenItsChildren` (children by `ParentId`; a standing session and another swarm's child untouched).
+  - `Archive_Controller_ArchivesItThenItsChildren` (children by `ParentId`; a standing session and another fyrd's child untouched).
   - `Archive_Controller_ChildArchiveFails_Still204`.
   - `OldControllerRoutes_Gone` (theory over `/api/hub/controller`, `/controller/create`, `/controller/retire`).
   - Update `Rename_Controller_409`, `MessageAndResume_Controller_UnblockedUnderFyrdBlock`, `Budget_Controller_409` to use a registry-launched controller.
@@ -292,36 +292,36 @@
 **Files:**
 - Modify: `skills/controller/SKILL.md`, `skills/build/SKILL.md`, `skills/peasant/SKILL.md`, `skills/research/SKILL.md`, `skills/investigate/SKILL.md`, `skills/watch/SKILL.md`, `skills/tune/SKILL.md`
 - Modify: `skills/persona-seed-history.json` (regenerated)
-- Test: `runtime/tests/Fyrd.Core.Tests/PersonaTrustTests.cs`, `PersonaWorkerTests.cs`, `HubSkillsTests.cs`, new `runtime/tests/Fyrd.Core.Tests/PersonaSwarmTests.cs`
+- Test: `runtime/tests/Fyrd.Core.Tests/PersonaTrustTests.cs`, `PersonaWorkerTests.cs`, `HubSkillsTests.cs`, new `runtime/tests/Fyrd.Core.Tests/PersonaFyrdTests.cs`
 
 **Interfaces:**
 - Consumes: the tag strings and the opening-message shape from Global Constraints and Task 3 (`<owner-instructions>`).
 - Produces (text contracts later personas rely on): controllers put `Controller: <their session id>` and a `Peers:` line (role, title, session id) in every child's `prompt`; children are created with tags exactly `["fyrd-hub","fyrd-role-<role>","fyrd-parent-<controller id>"]`, Tuner/Monitor with `fyrd-parent-none` instead; request phrasing a child sends: `Need a <role> for <work item>`.
 
-- [ ] **Step 1: Write failing tests** in `PersonaSwarmTests` (read seeds as the other persona tests do):
+- [ ] **Step 1: Write failing tests** in `PersonaFyrdTests` (read seeds as the other persona tests do):
   - `Controller_SelfTagsFirst`: controller text contains `set_session_tags` and both `fyrd-hub` and `fyrd-role-controller`, before `# Rules`.
   - `Controller_NoSingletonRules`: does not contain `only one Controller`, `Refuse every request to create another`, `You never relay work between peasants`, `You start no Validator or Reviewer sessions`.
   - `Controller_ReadsOwnerInstructionsBlock`: contains `<owner-instructions>`.
   - `Controller_IntroducesPeersAndStaysMatchmaker`: contains `send_message`, `introduce`, and `don't relay findings` (exact phrase you choose; assert it).
-  - `Controller_ScopesToOwnSwarm`: contains `fyrd-parent-` and a rule that a live session with the same title outside its own swarm counts as busy (the controller tracks its own children by the ids `create_session` returned, since in-session `list_sessions` returns no tags).
-  - `Controller_NeverCreatesController`; `Controller_CapAsksOwnerNamingOtherSwarms` (contains `session_cap`, `only your own idle`).
+  - `Controller_ScopesToOwnFyrd`: contains `fyrd-parent-` and a rule that a live session with the same title outside its own fyrd counts as busy (the controller tracks its own children by the ids `create_session` returned, since in-session `list_sessions` returns no tags).
+  - `Controller_NeverCreatesController`; `Controller_CapAsksOwnerNamingOtherFyrds` (contains `session_cap`, `only your own idle`).
   - `[Theory] RequestSkills_CreateWithParentTag` for `build`, `peasant`, `research`, `investigate` (contain `fyrd-parent-<your session id>`), and `watch`, `tune` (contain `fyrd-parent-none`).
   - Update `PersonaWorkerTests.ControllerHasNoWorkersButTreatsTheTagAsBusy` to also assert controller-type subagents are allowed and worker personas are not run in-process. Update `PersonaTrustTests.ControllerNamesTheFyrdServicePrefixes` for the preamble change (`You are a Fyrd Controller.`; `Fyrd memory update.` is gone).
 - [ ] **Step 2: Run** `dotnet test runtime/Fyrd.sln --filter "FullyQualifiedName~Persona|FullyQualifiedName~HubSkillsTests|FullyQualifiedName~HubSeedTests"` — expect FAIL.
-- [ ] **Step 3: Rewrite** per spec §6.2–6.5, §6.13, §6.14: one request per controller (launch instructions + later owner turns); first act self-tag; create rules with parent tag; persona requests (reuse an idle session of that role *in its own swarm* or create one, then introduce both sides with ids and the work item); done/blocked notes only; teardown scoped to its own children; standing sessions may be messaged or reused but never archived without the owner; cap rule (free only its own idle sessions; else `AskUserQuestion` naming the busiest other swarms); remove `# Messages from Fyrd` memory-update rules (memory arrives only at launch) and the `Fyrd memory update.` handling; Memory section says new memory reaches controllers launched later. Request table: "Validate PR"/"Review PR" now start (or reuse) a Validator/Reviewer in this swarm and introduce it to the owning Builder. `build` output line: `…open a draft pull request…, then ask your controller for a validator, and follow the validate → review → ready flow in your persona.`
+- [ ] **Step 3: Rewrite** per spec §6.2–6.5, §6.13, §6.14: one request per controller (launch instructions + later owner turns); first act self-tag; create rules with parent tag; persona requests (reuse an idle session of that role *in its own fyrd* or create one, then introduce both sides with ids and the work item); done/blocked notes only; teardown scoped to its own children; standing sessions may be messaged or reused but never archived without the owner; cap rule (free only its own idle sessions; else `AskUserQuestion` naming the busiest other fyrds); remove `# Messages from Fyrd` memory-update rules (memory arrives only at launch) and the `Fyrd memory update.` handling; Memory section says new memory reaches controllers launched later. Request table: "Validate PR"/"Review PR" now start (or reuse) a Validator/Reviewer in this fyrd and introduce it to the owning Builder. `build` output line: `…open a draft pull request…, then ask your controller for a validator, and follow the validate → review → ready flow in your persona.`
 - [ ] **Step 4: Run** `node scripts/seed-history.mjs`, then the Step 2 filter — expect PASS.
-- [ ] **Step 5: Commit** `git add skills runtime/tests && git commit -m "Rewrite the controller persona and request skills for swarms"`
+- [ ] **Step 5: Commit** `git add skills runtime/tests && git commit -m "Rewrite the controller persona and request skills for fyrds"`
 
 ### Task 9: Builder, validator and reviewer flow
 
 **Files:**
 - Modify: `skills/builder/SKILL.md` (:63-87 `# Persona subagents`, step 7, `# Pull request events`), `skills/validator/SKILL.md` (:67 onward), `skills/reviewer/SKILL.md` (:82 onward), `skills/persona-seed-history.json`
-- Test: `runtime/tests/Fyrd.Core.Tests/PersonaChangeRulesTests.cs`, `PersonaSharedSectionsTests.cs`, `PersonaSwarmTests.cs`
+- Test: `runtime/tests/Fyrd.Core.Tests/PersonaChangeRulesTests.cs`, `PersonaSharedSectionsTests.cs`, `PersonaFyrdTests.cs`
 
 **Interfaces:**
 - Consumes: Task 8's `Controller:` / `Peers:` lines and `Need a <role> for <work item>` phrasing.
 
-- [ ] **Step 1: Write failing tests** in `PersonaSwarmTests`:
+- [ ] **Step 1: Write failing tests** in `PersonaFyrdTests`:
   - `Builder_NoInSessionPersonaSubagents`: no `# Persona subagents` heading, no `acting as its <Validator`, no `fyrd:validator`/`fyrd:reviewer`/`fyrd:investigator` skill check.
   - `Builder_AsksControllerThenTalksToPeers`: contains `Need a validator`, `Need a reviewer`, and `send_message`.
   - `Builder_ReviewOnlyAfterValidationPasses` (assert the exact sentence you write, e.g. `Never ask for review before validation passes.`).
@@ -338,7 +338,7 @@
 
 **Files:**
 - Modify: `skills/researcher/SKILL.md`, `skills/monitor/SKILL.md`, `skills/investigator/SKILL.md`, `skills/tuner/SKILL.md`, `skills/persona-seed-history.json`
-- Test: `runtime/tests/Fyrd.Core.Tests/PersonaSwarmTests.cs`, `PersonaSharedSectionsTests.cs`
+- Test: `runtime/tests/Fyrd.Core.Tests/PersonaFyrdTests.cs`, `PersonaSharedSectionsTests.cs`
 
 - [ ] **Step 1: Write failing test** `[Theory] Peasant_SameTypeSubagentsOnly_OthersThroughController` over all seven peasant ids: contains `your controller` and a same-type-only subagent sentence; does not contain `Investigator subagent` / `Reviewer subagent` / `Validator subagent` (except as "never").
   - `[Theory] Peasant_PeerMessagesFromIntroducedPeersAreWork` over all seven ids.
@@ -347,12 +347,12 @@
 - [ ] **Step 4: Run** `node scripts/seed-history.mjs`, then `dotnet test runtime/Fyrd.sln` and `node --test scripts/*.test.mjs` — expect PASS.
 - [ ] **Step 5: Commit** `git commit -am "Apply the same-type subagent rule to every remaining persona"`
 
-### Task 11: Console data layer: types, api, swarm tree, nudges
+### Task 11: Console data layer: types, api, fyrd tree, nudges
 
 **Files:**
 - Modify: `console/src/types.ts` (:112-117, :147), `console/src/api.ts` (:36-41), `console/src/prNudges.ts`, `console/src/sessionOrder.ts`
-- Create: `console/src/swarms.ts`
-- Test: `console/src/swarms.test.ts`, `console/src/prNudges.test.ts`, `console/src/api.test.ts`, `console/src/sessionOrder.test.ts`, `console/src/test/fixtures.ts`
+- Create: `console/src/fyrds.ts`
+- Test: `console/src/fyrds.test.ts`, `console/src/prNudges.test.ts`, `console/src/api.test.ts`, `console/src/sessionOrder.test.ts`, `console/src/test/fixtures.ts`
 
 **Interfaces:**
 - Consumes: the Task 7 HTTP shapes.
@@ -366,41 +366,41 @@
   export const launchController = (model: string, instructions: string) =>
     call<{ pendingId: string; name: string }>("POST", "/api/hub/controllers", { model, instructions });
   export const dismissLaunch = (pendingId: string) => call<void>("POST", `/api/hub/controllers/launches/${enc(pendingId)}/dismiss`);
-  // swarms.ts
-  export interface Swarm { controller: HubSessionView; children: HubSessionView[]; needsInput: boolean; lastActivity: string | null }
-  export interface SwarmTree { starting: ControllerLaunch[]; swarms: Swarm[]; standing: HubSessionView[]; unassigned: HubSessionView[] }
-  export function buildSwarms(sessions: HubSessionView[], launches: ControllerLaunch[], needsInput: (id: string) => boolean, search: string): SwarmTree;
+  // fyrds.ts
+  export interface Fyrd { controller: HubSessionView; children: HubSessionView[]; needsInput: boolean; lastActivity: string | null }
+  export interface FyrdTree { starting: ControllerLaunch[]; fyrds: Fyrd[]; standing: HubSessionView[]; unassigned: HubSessionView[] }
+  export function buildFyrds(sessions: HubSessionView[], launches: ControllerLaunch[], needsInput: (id: string) => boolean, search: string): FyrdTree;
   // prNudges.ts
   export function nudgesFor(st: PullRequestStatus, sessions: HubSessionView[]): Nudge[];
   export const owningSession = (url: string, head: string | undefined, sessions: HubSessionView[]): HubSessionView | null;
   ```
   - Delete `openController`, `createController`, `retireController`, `ControllerInfo`; delete `groupSessions`, `orderOf`, `moveSessionBy`, `moveGroupBy`, `dropSession`, `dropGroup` and their tests (keep `personaLabel`, `personaOf`). Decision: no drag-reorder for controllers; order is the spec's rule. The server's session-order endpoint stays untouched.
 
-- [ ] **Step 1: Write failing tests** in `swarms.test.ts`:
-  - `buildSwarms nests children under their controller, ordered by role then name` (`builder-2` before `builder-10`).
-  - `buildSwarms sorts controllers needing input first, then by most recent activity` (a child's question bubbles to its controller's `needsInput`).
-  - `buildSwarms puts fyrd-parent-none and legacy tuner/monitor in standing`.
-  - `buildSwarms puts children of an unknown parent and untagged sessions in unassigned`.
-  - `buildSwarms keeps a controller whose child matches the search` (children filtered to matches; a controller matching by title keeps all its children).
-  - `buildSwarms shows a launch as starting until its sessionId is listed, and keeps failed launches`.
+- [ ] **Step 1: Write failing tests** in `fyrds.test.ts`:
+  - `buildFyrds nests children under their controller, ordered by role then name` (`builder-2` before `builder-10`).
+  - `buildFyrds sorts controllers needing input first, then by most recent activity` (a child's question bubbles to its controller's `needsInput`).
+  - `buildFyrds puts fyrd-parent-none and legacy tuner/monitor in standing`.
+  - `buildFyrds puts children of an unknown parent and untagged sessions in unassigned`.
+  - `buildFyrds keeps a controller whose child matches the search` (children filtered to matches; a controller matching by title keeps all its children).
+  - `buildFyrds shows a launch as starting until its sessionId is listed, and keeps failed launches`.
   - In `prNudges.test.ts`: `validate, review and watch go to the owning session's controller`; `disabled with "No controller for this PR" when the parent is not a live controller`; `fix failing checks still goes to the owning builder`.
   - In `api.test.ts`: `launchController posts model and instructions to /api/hub/controllers`.
-- [ ] **Step 2: Run** `cd console && npx vitest run src/swarms.test.ts src/prNudges.test.ts src/api.test.ts` — expect FAIL.
+- [ ] **Step 2: Run** `cd console && npx vitest run src/fyrds.test.ts src/prNudges.test.ts src/api.test.ts` — expect FAIL.
 - [ ] **Step 3: Implement.** `owningSession` = `owningBuilder(...)` else the first non-controller session whose `pullRequests` include the URL. Fixtures gain `parentId: null, standing: false` defaults.
 - [ ] **Step 4: Run** the Step 2 command, then `npx tsc -b` (from `console/`) — vitest PASS; `tsc` errors only in `SessionsScreen.tsx`/e2e (fixed in Task 12).
-- [ ] **Step 5: Commit** `git commit -am "Console: swarm tree, launch api and nudges routed by parent"`
+- [ ] **Step 5: Commit** `git commit -am "Console: fyrd tree, launch api and nudges routed by parent"`
 
 ### Task 12: Console sessions screen
 
 **Files:**
 - Create: `console/src/components/NewControllerForm.tsx`
 - Modify: `console/src/screens/SessionsScreen.tsx` (:167-190, :311-335, :369-415, :541-619, :838, :866, :891), `console/src/App.css`, `console/src/screens/PersonasCard.tsx` (export `MODEL_OPTIONS`)
-- Modify: `console/e2e/mockApi.ts`, `console/e2e/console.spec.ts`, `console/e2e/sessionGroups.spec.ts` (rewrite as swarm nesting)
+- Modify: `console/e2e/mockApi.ts`, `console/e2e/console.spec.ts`, `console/e2e/sessionGroups.spec.ts` (rewrite as fyrd nesting)
 - Test: `console/src/screens/SessionsScreen.test.tsx`
 
 **Interfaces:**
-- Consumes: `buildSwarms`, `launchController`, `dismissLaunch`, `nudgesFor(st, sessions)` (Task 11); `getPersonas()` for the controller persona's model default.
-- Produces: `export function NewControllerForm(props: { defaultModel: string; onLaunched: () => void; onError: (msg: string) => void }): JSX.Element`; collapsed swarm ids persisted in `localStorage` key `fyrd.swarms.collapsed` (try/catch around every access).
+- Consumes: `buildFyrds`, `launchController`, `dismissLaunch`, `nudgesFor(st, sessions)` (Task 11); `getPersonas()` for the controller persona's model default.
+- Produces: `export function NewControllerForm(props: { defaultModel: string; onLaunched: () => void; onError: (msg: string) => void }): JSX.Element`; collapsed fyrd ids persisted in `localStorage` key `fyrd.fyrds.collapsed` (try/catch around every access).
 
 - [ ] **Step 1: Write failing tests** (replace the tests at :53-135, :387-438, :640-660, :1321-1380, :1598-1640):
   - `new-controller form sits above search and the list`.
@@ -411,26 +411,26 @@
   - `children are indented under their controller; selecting a child opens its thread`.
   - `a collapsed controller shows its child count and a needs-input marker from a child`.
   - `controller subtitle is its launch summary`.
-  - `Standing and Unassigned groups render below the swarms`.
+  - `Standing and Unassigned groups render below the fyrds`.
   - `archiving a controller asks for confirmation naming the child count, then archives`.
   - `PR nudge Request validation goes to the PR's controller`; `nudge disabled with "No controller for this PR"`.
   - `every controller row is sendable under a fyrd block` (replaces the singleton one).
 - [ ] **Step 2: Run** `cd console && npx vitest run src/screens/SessionsScreen.test.tsx` — expect FAIL.
-- [ ] **Step 3: Implement.** Remove the Controller row, Open/Replace/Create controls, `createWarning`, persona groups and drag handlers; render `NewControllerForm`, search, `starting`, swarms (chevron row via the existing `row()`), Standing, Unassigned. `isController(s)` becomes `s.role === "controller"`. Update e2e mocks to the new state shape so `tsc -b` compiles.
+- [ ] **Step 3: Implement.** Remove the Controller row, Open/Replace/Create controls, `createWarning`, persona groups and drag handlers; render `NewControllerForm`, search, `starting`, fyrds (chevron row via the existing `row()`), Standing, Unassigned. `isController(s)` becomes `s.role === "controller"`. Update e2e mocks to the new state shape so `tsc -b` compiles.
 - [ ] **Step 4: Run** `npx tsc -b` and `npm test` (both in `console/`) — expect no type errors and all tests PASS.
-- [ ] **Step 5: Commit** `git commit -am "Console: new-controller form and nested swarm list"`
+- [ ] **Step 5: Commit** `git commit -am "Console: new-controller form and nested fyrd list"`
 
 ### Task 13: Docs, version bump, full run
 
 **Files:**
-- Modify: `docs/controller-skills.md`, `docs/session-skills.md` (Replace/Create Controller steps), `README.md` (:5, :24, :46-63), `docs/superpowers/specs/2026-10-31-fyrd-controller-design.md` (§6: one-line pointer "Superseded by 2026-12-01-controller-swarms-design.md"), `scripts/test-conpty.ps1` (help text: "New controller" instead of "Create Controller"), `.claude-plugin/plugin.json` (`0.2.62` → `0.2.63`)
+- Modify: `docs/controller-skills.md`, `docs/session-skills.md` (Replace/Create Controller steps), `README.md` (:5, :24, :46-63), `docs/superpowers/specs/2026-10-31-fyrd-controller-design.md` (§6: one-line pointer "Superseded by 2026-12-01-controller-fyrds-design.md"), `scripts/test-conpty.ps1` (help text: "New controller" instead of "Create Controller"), `.claude-plugin/plugin.json` (`0.2.62` → `0.2.63`)
 
-- [ ] **Step 1:** Update the docs to describe: the new-controller form (model + instructions → Send), swarms and the parent tag, cascade archive, Standing/Unassigned groups, the session cap 409, that memory changes reach controllers launched after them, and that a plugin install takes effect for controllers launched after it (replacing "Replace Controller").
+- [ ] **Step 1:** Update the docs to describe: the new-controller form (model + instructions → Send), fyrds and the parent tag, cascade archive, Standing/Unassigned groups, the session cap 409, that memory changes reach controllers launched after them, and that a plugin install takes effect for controllers launched after it (replacing "Replace Controller").
 - [ ] **Step 2:** Verify no stale wording: `grep -rn "Replace Controller\|Create Controller\|controller.json\|controller/create\|retireController" --exclude-dir=node_modules --exclude-dir=.git . | grep -v "docs/superpowers"` — expect only the migration reference in `ControllerRegistry.cs` (and its test).
 - [ ] **Step 3:** Bump `.claude-plugin/plugin.json` `version` to `0.2.63`.
 - [ ] **Step 4: Full run** `pwsh ./scripts/release/invoke-all-tests.ps1` — expect every step to pass (.NET tests, node script tests, `npm ci`, `npx tsc -b`, vitest, Pester).
 - [ ] **Step 5: Manual check (spec §7, not automatable):** `/fyrd:down`, `/fyrd:up`; Send one controller; confirm it self-tags (`fyrd-hub`, `fyrd-role-controller`) and appears once; have it start a Builder and confirm the child shows nested with `fyrd-parent-<id>`; run a builder → controller → validator introduction and one direct validator → builder round trip; archive the controller from claude.ai and confirm the next poll archives the child.
-- [ ] **Step 6: Commit** `git commit -am "Docs and plugin version for controller swarms"`
+- [ ] **Step 6: Commit** `git commit -am "Docs and plugin version for controller fyrds"`
 
 ---
 

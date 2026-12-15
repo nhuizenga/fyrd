@@ -3,10 +3,10 @@ using Fyrd.Core.Hub;
 namespace Fyrd.Core.Tests;
 
 /// <summary>
-/// Controller swarms: each controller runs one request, tags itself, creates its children with its own parent tag,
+/// Controller fyrds: each controller runs one request, tags itself, creates its children with its own parent tag,
 /// introduces peers and stays a matchmaker; the request skills create children with the parent tag.
 /// </summary>
-public sealed class PersonaSwarmTests : IDisposable
+public sealed class PersonaFyrdTests : IDisposable
 {
     private readonly TempHome _home = new();
 
@@ -62,13 +62,13 @@ public sealed class PersonaSwarmTests : IDisposable
     }
 
     [Fact]
-    public void Controller_ScopesToOwnSwarm()
+    public void Controller_ScopesToOwnFyrd()
     {
         var d = Def("controller");
         Assert.Contains("fyrd-parent-<your session id>", d, StringComparison.Ordinal);
         Assert.Contains("the session ids `create_session` returns", d, StringComparison.Ordinal);
-        Assert.Contains("A live session with the title that isn't in your swarm counts as busy", d, StringComparison.Ordinal);
-        Assert.Contains("never another swarm's", d, StringComparison.Ordinal);
+        Assert.Contains("A live session with the title that isn't in your fyrd counts as busy", d, StringComparison.Ordinal);
+        Assert.Contains("never another fyrd's", d, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -80,12 +80,12 @@ public sealed class PersonaSwarmTests : IDisposable
     }
 
     [Fact]
-    public void Controller_CapAsksOwnerNamingOtherSwarms()
+    public void Controller_CapAsksOwnerNamingOtherFyrds()
     {
         var d = Def("controller");
         Assert.Contains("session_cap", d, StringComparison.Ordinal);
         Assert.Contains("only your own idle", d, StringComparison.Ordinal);
-        Assert.Contains("name the busiest other swarms", d, StringComparison.Ordinal);
+        Assert.Contains("name the busiest other fyrds", d, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -361,7 +361,7 @@ public sealed class PersonaSwarmTests : IDisposable
     public void Tuner_IsStanding_AndEndsOnlyByItsTeardown()
     {
         var d = Def("tuner");
-        Assert.Contains("You run as one standing session (tagged `fyrd-parent-none`, outside every swarm)", d, StringComparison.Ordinal);
+        Assert.Contains("You run as one standing session (tagged `fyrd-parent-none`, outside every fyrd)", d, StringComparison.Ordinal);
         Assert.Contains("you end only that way", d, StringComparison.Ordinal);
         Assert.DoesNotContain("The Controller tears you down", d, StringComparison.Ordinal);
     }
