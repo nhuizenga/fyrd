@@ -120,8 +120,10 @@ function repoFor(refs: RepoRefs, evidence: Repo[] = []): Repo | null {
   return candidates.find((c) => evidence.some((e) => key(e) === key(c))) ?? candidates[0] ?? null;
 }
 
+/** Hex that reads as a number in scientific notation (`1e100000`, `1e10e10`): digit runs joined by `e` only, so not a commit. */
+const NUMERIC = /^\d+(?:e\d+)+$/;
 const isCommit = (s: string) =>
-  /^[0-9a-f]{40}$/.test(s) || (/^[0-9a-f]{7,12}$/.test(s) && /\d/.test(s) && /[a-f]/.test(s) && !/^\d+e\d+$/.test(s));
+  /^[0-9a-f]{40}$/.test(s) || (/^[0-9a-f]{7,12}$/.test(s) && /\d/.test(s) && /[a-f]/.test(s) && !NUMERIC.test(s));
 
 /** The link a whole token stands for (a branch, commit or `#N`), or null. `code` is true for an inline code span. */
 export function refUrl(token: string, refs: RepoRefs, code = false): string | null {
@@ -172,17 +174,26 @@ export function pathLike(name: string): boolean {
 export function branchCandidate(token: string, refs: RepoRefs, code = false): string | null {
   if (token.length < 2 || token.length > MAX_CANDIDATE || !/[A-Za-z]/.test(token)) return null;
   if (token.includes("#") || isCommit(token) || branchPath(token) === null || refUrl(token, refs, code)) return null;
-  if (VERSION.test(token)) return null;
+  if (VERSION.test(token) || NUMERIC.test(token)) return null;
   if (token.includes("/")) return token;
   if (CODE_ONLY.test(token)) return code ? token : null;
   return /[-_.\d]/.test(token) ? token : null;
 }
 
-/** `abc1234..def5678` or `abc1234...def5678`: each half that is a commit links to its own commit. */
+/** `abc1234..def5678` or `abc1234...def5678`: when both halves are commits, each links to its own commit; when either is not, neither links. */
 const COMMIT_RANGE = /^([0-9a-f]{7,40})(\.{2,3})([0-9a-f]{7,40})$/;
 
+/** The two halves, the dots and the two commit URLs of a whole token that is a commit range of two commits, else null. */
+function commitRange(token: string, refs: RepoRefs): { a: string; dots: string; b: string; ua: string; ub: string } | null {
+  const m = COMMIT_RANGE.exec(token);
+  if (!m || !isCommit(m[1]) || !isCommit(m[3])) return null;
+  const ua = refUrl(m[1], refs);
+  const ub = refUrl(m[3], refs);
+  return ua && ub ? { a: m[1], dots: m[2], b: m[3], ua, ub } : null;
+}
+
 // Alternatives: owner/repo#N, #N, then any slash/dot/dash-joined token (a branch or hash, decided in code).
-// The third may follow a `:` (`sha:abc1234`, decided in code: only a commit or commit range links there, so `host:1234567` and `a:b/c` do not).
+// The third may follow a `:` (`sha:abc1234`, decided in code: only a commit or commit range links there and nothing after it is a candidate, so `host:1234567` and `a:b/c` do not).
 const TOKEN = new RegExp(
   String.raw`(?:(?<![\w/&#.@:-])([\w.-]+\/[\w.-]+#\d{1,7})(?!\w)|(?<![\w&/#])(#\d{1,7})(?!\w)|(?<![\w/.@#&-])([\w.-]+(?:\/[\w.-]+)*))`,
   "g",
@@ -200,22 +211,17 @@ function splitText(value: string, refs: RepoRefs, collect?: Set<string>): Node[]
     let token = m[1] ?? m[2] ?? m[3];
     // A trailing dot or dash is punctuation (`fyrd/foo-1.`), not part of the name.
     token = token.replace(/[.-]+$/, "");
-    const range = m[3] ? COMMIT_RANGE.exec(token) : null;
-    const rangeOk = !!range && isCommit(range[1]) && isCommit(range[3]);
-    // After a `:` only a commit (or a range of two) links: ports are digits only, and isCommit needs a letter and a digit.
-    if (m[3] && value[m.index! - 1] === ":" && !isCommit(token) && !rangeOk) continue;
-    if (rangeOk) {
-      const u1 = refUrl(range![1], refs);
-      const u2 = refUrl(range![3], refs);
-      if (u1 && u2) {
-        const start = m.index!;
-        if (start > last) out.push({ type: "text", value: value.slice(last, start) });
-        out.push({ type: "link", url: u1, children: [{ type: "text", value: range![1] }] });
-        out.push({ type: "text", value: range![2] });
-        out.push({ type: "link", url: u2, children: [{ type: "text", value: range![3] }] });
-        last = start + token.length;
-        continue;
-      }
+    const range = m[3] ? commitRange(token, refs) : null;
+    // After a `:` only a commit (or a range of two) links, and nothing after it is ever a candidate (commits never are): ports are digits only, and isCommit needs a letter and a digit.
+    if (m[3] && value[m.index! - 1] === ":" && !isCommit(token) && !range) continue;
+    if (range) {
+      const start = m.index!;
+      if (start > last) out.push({ type: "text", value: value.slice(last, start) });
+      out.push({ type: "link", url: range.ua, children: [{ type: "text", value: range.a }] });
+      out.push({ type: "text", value: range.dots });
+      out.push({ type: "link", url: range.ub, children: [{ type: "text", value: range.b }] });
+      last = start + token.length;
+      continue;
     }
     const url = token ? refUrl(token, refs) : null;
     if (!url) {
@@ -240,6 +246,16 @@ function walk(node: Node, refs: RepoRefs, collect?: Set<string>): void {
     if (child.type === "text" && child.value) {
       next.push(...(splitText(child.value, refs, collect) ?? [child]));
     } else if (child.type === "inlineCode" && child.value) {
+      // A span that is entirely one commit range links each half, like the same text outside a span.
+      const range = commitRange(child.value, refs);
+      if (range) {
+        next.push(
+          { type: "link", url: range.ua, children: [{ type: "inlineCode", value: range.a }] },
+          { type: "inlineCode", value: range.dots },
+          { type: "link", url: range.ub, children: [{ type: "inlineCode", value: range.b }] },
+        );
+        continue;
+      }
       const url = refUrl(child.value, refs, true);
       const c = !url && collect ? branchCandidate(child.value, refs, true) : null;
       if (c) collect!.add(c);

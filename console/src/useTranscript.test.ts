@@ -91,3 +91,23 @@ it("falls back to the default for a missing or invalid stored limit", () => {
   setItemLimit(250);
   expect(getItemLimit()).toBe(250);
 });
+
+it("never returns the previous session's items, not even in the first render after a switch", () => {
+  const renders: { id: string | null; keys: string[] }[] = [];
+  const { rerender } = renderHook(
+    ({ id }) => {
+      const t = useTranscript(id);
+      renders.push({ id, keys: t.items.map((i) => i.key) });
+      return t;
+    },
+    { initialProps: { id: "a" as string | null } },
+  );
+  const first = item({ text: "from a" });
+  FakeEventSource.latest().emit("item", first);
+  rerender({ id: "b" });
+  const b = item({ text: "from b" });
+  FakeEventSource.latest().emit("item", b);
+  rerender({ id: null });
+  expect(renders.filter((r) => r.id === "b" || r.id === null).flatMap((r) => r.keys)).not.toContain(first.key);
+  expect(renders.filter((r) => r.id === "b").some((r) => r.keys.includes(b.key))).toBe(true);
+});

@@ -4,6 +4,8 @@ import * as api from "./api";
 import Markdown from "./components/Markdown";
 import type { RepoRefs } from "./autolink";
 import { DEBOUNCE_MS, RETRY_MS, VerifiedRefs } from "./useVerifiedBranches";
+import { FakeEventSource, item } from "./test/fakeEventSource";
+import { clearTranscriptCache, useTranscript } from "./useTranscript";
 
 vi.mock("./api");
 
@@ -56,6 +58,25 @@ describe("VerifiedRefs", () => {
   it("with several repos asks floor(60 / repos) names at a time, so the server's 60 checks cover every name in every repo", async () => {
     vi.mocked(api.branches).mockResolvedValue({ repos: {}, complete: true });
     const refs: RepoRefs = { repos: ["acme/a", "acme/b", "acme/c"], branches: [], pullRequests: [] };
+    render(
+      <VerifiedRefs sessionId="s1" refs={refs}>
+        <Markdown text={Array.from({ length: 45 }, (_, i) => `team/n${i}`).join(" ")} />
+      </VerifiedRefs>,
+    );
+    await tick(DEBOUNCE_MS);
+    await tick(DEBOUNCE_MS);
+    await tick(DEBOUNCE_MS);
+    expect(vi.mocked(api.branches).mock.calls.map((c) => c[1].length)).toEqual([20, 20, 5]);
+  });
+
+  it("counts the repos a session's PR URLs name too, case-insensitively, when sizing a request", async () => {
+    // The server checks the session's repos and its PR URLs' repos (acme/a, acme/b, acme/c here: ACME/A is acme/a), so floor(60 / 3) = 20.
+    vi.mocked(api.branches).mockResolvedValue({ repos: {}, complete: true });
+    const refs: RepoRefs = {
+      repos: ["acme/a"],
+      branches: [],
+      pullRequests: ["https://github.com/acme/b/pull/1", "https://github.com/ACME/A/pull/2", "https://github.com/acme/c/pull/3"],
+    };
     render(
       <VerifiedRefs sessionId="s1" refs={refs}>
         <Markdown text={Array.from({ length: 45 }, (_, i) => `team/n${i}`).join(" ")} />
@@ -171,5 +192,36 @@ describe("VerifiedRefs", () => {
     render(<VerifiedRefs sessionId="s1" refs={prOnly}><Markdown text="on team/topic-x" /></VerifiedRefs>);
     await tick(DEBOUNCE_MS);
     expect(api.branches).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("switching sessions", () => {
+  // The session view feeds `useTranscript`'s items to a `VerifiedRefs` keyed by the session id. The first render after a switch used
+  // to hold the previous session's items, so the new provider was offered the previous session's names and the new session's first
+  // request carried them.
+  function View({ id }: { id: string }) {
+    const t = useTranscript(id);
+    return (
+      <VerifiedRefs key={id} sessionId={id} refs={REFS}>
+        {t.items.map((i) => <Markdown key={i.key} text={i.text ?? ""} />)}
+      </VerifiedRefs>
+    );
+  }
+
+  it("a session's first request carries only that session's candidates", async () => {
+    vi.stubGlobal("EventSource", FakeEventSource);
+    FakeEventSource.instances = [];
+    clearTranscriptCache();
+    vi.mocked(api.branches).mockResolvedValue({ repos: { "acme/sieve": [] }, complete: true });
+    const { rerender } = render(<View id="a" />);
+    act(() => FakeEventSource.latest().emit("item", item({ text: "see team/onlyA" })));
+    await tick(DEBOUNCE_MS);
+    expect(api.branches).toHaveBeenLastCalledWith("a", ["team/onlyA"]);
+
+    rerender(<View id="b" />);
+    act(() => FakeEventSource.latest().emit("item", item({ text: "and team/onlyB" })));
+    await tick(DEBOUNCE_MS);
+    expect(vi.mocked(api.branches).mock.calls.map((c) => [c[0], c[1]])).toEqual([["a", ["team/onlyA"]], ["b", ["team/onlyB"]]]);
+    vi.unstubAllGlobals();
   });
 });

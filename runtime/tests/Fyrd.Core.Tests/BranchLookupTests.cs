@@ -213,8 +213,8 @@ public class BranchLookupTests
     public async Task TheCap_CutsNamesInEveryRepo_NeverWholeRepos_AndResendsCoverTheRest()
     {
         // Contract: with more uncached checks than the cap, the uncached checks go name by name across all repos, so the cut
-        // leaves the last names unchecked in every repo; each resend then checks the next names (the checked ones are cached),
-        // so a branch that exists only in the third repo is found within a few calls and no repo is skipped for good.
+        // leaves the last names unchecked in every repo; a resend within the cache lifetime then checks the next names (the checked
+        // ones are cached), so a branch that exists only in the third repo is found within a few calls.
         var (l, gh, _) = Make();
         string[] repos = ["acme/a", "acme/b", "acme/c"];
         var names = Enumerable.Range(0, BranchLookup.MaxNames).Select(i => "b" + i).ToList();
@@ -231,6 +231,47 @@ public class BranchLookupTests
         Assert.Equal(["b29"], last.Repos["acme/c"]);
         Assert.Empty(last.Repos["acme/a"]);
         Assert.Equal(repos.Length * names.Count, gh.Calls.Count); // every (repo, name) checked once
+    }
+
+    [Fact]
+    public async Task ResendsAfterTheNegativeCacheExpired_GoOnWithTheNamesNotCheckedYet_ThenTheLeastRecentlyChecked()
+    {
+        // The console resends a cut request after RETRY_MS (60 s) plus its debounce, when the 1-minute not-found entries have
+        // expired. Cutting in name order would then check the same first names again and never reach the last ones.
+        var (l, gh, time) = Make();
+        string[] repos = ["acme/a", "acme/b", "acme/c"];
+        var names = Enumerable.Range(0, BranchLookup.MaxNames).Select(i => "b" + i).ToList();
+        gh.Existing.Add("acme/c:b29");
+
+        var first = await l.FindAsync(repos, names);
+        Assert.False(first.Complete);
+        Assert.Equal(BranchLookup.MaxLookupsPerCall, gh.Calls.Count); // b0..b19 in every repo
+        Assert.DoesNotContain(gh.Calls, c => c.Branch == "b20");
+
+        time.Advance(TimeSpan.FromSeconds(61));
+        var second = await l.FindAsync(repos, names);
+        // Never-checked pairs (b20..b29 in every repo) go before the 60 that expired, so every pair has been checked after two calls
+        // and the branch that exists only in acme/c as b29 is found (old behaviour: b0..b19 again, b29 never reached).
+        Assert.Equal(repos.Length * names.Count, gh.Calls.Distinct().Count());
+        Assert.Equal(["b29"], second.Repos["acme/c"]);
+        Assert.False(second.Complete); // 30 expired pairs were left out of this call
+
+        // Third call, another minute later: every entry has expired again. The pairs checked longest ago (b10..b19 of the first
+        // call) go before the ones checked in the second call (b0..b9 and b20..b29).
+        time.Advance(TimeSpan.FromSeconds(61));
+        var before = gh.Calls.Count;
+        await l.FindAsync(repos, names);
+        var third = gh.Calls.Skip(before).ToList();
+        Assert.Equal(BranchLookup.MaxLookupsPerCall, third.Count);
+        Assert.All(Enumerable.Range(10, 10), i => Assert.All(repos, r => Assert.Contains((r, "b" + i), third)));
+
+        // Fourth call: the second call's b0..b9 and b20..b28 were checked longest ago now (acme/c:b29 is cached as found for 10 min),
+        // so they go before the third call's b10..b19; this fails when the stale order is dropped or reversed.
+        time.Advance(TimeSpan.FromSeconds(61));
+        before = gh.Calls.Count;
+        await l.FindAsync(repos, names);
+        var fourth = gh.Calls.Skip(before).ToList();
+        Assert.All(Enumerable.Range(20, 9), i => Assert.All(repos, r => Assert.Contains((r, "b" + i), fourth)));
     }
 
     [Fact]
