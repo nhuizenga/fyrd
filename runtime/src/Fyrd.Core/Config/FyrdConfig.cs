@@ -15,7 +15,7 @@ public sealed partial record FyrdConfig(
     public const decimal MinDailyLimitUsd = 1, MaxDailyLimitUsd = 10_000;
     public const decimal DefaultSessionDailyLimitUsd = 50, DefaultFyrdDailyLimitUsd = 500;
 
-    public const int MinSessionCap = 1, MaxSessionCap = 100;
+    public const int MinSessionCap = 1, MaxSessionCap = 1000;
 
     /// <summary>Resolves an IANA (or platform) time-zone id; null, empty or unknown ids give null.</summary>
     public static TimeZoneInfo? FindTimeZone(string? id)

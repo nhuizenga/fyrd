@@ -10,7 +10,7 @@ public class ConfigStoreTests
       s.Save(new FyrdConfig(SessionCap: 6)); Assert.Equal(6, s.Load().SessionCap);
       Assert.Contains("\"sessionCap\": 6", File.ReadAllText(h.Paths.ConfigFile)); }
 
-    [Theory, InlineData(0), InlineData(101)]
+    [Theory, InlineData(0), InlineData(1001)]
     public void Save_OutOfRange_Throws(int cap)
     { using var h = new TempHome();
       Assert.Throws<ArgumentOutOfRangeException>(() => new ConfigStore(h.Paths).Save(new FyrdConfig(SessionCap: cap))); }
@@ -19,7 +19,7 @@ public class ConfigStoreTests
     { using var h = new TempHome(); File.WriteAllText(h.Paths.ConfigFile, "{ nope");
       Assert.Equal(20, new ConfigStore(h.Paths).Load().SessionCap); }
 
-    [Theory, InlineData(0, 1), InlineData(500, 100)]
+    [Theory, InlineData(0, 1), InlineData(5000, 1000)]
     public void Load_OutOfRangeCap_Clamps(int raw, int expected)
     { using var h = new TempHome(); File.WriteAllText(h.Paths.ConfigFile, $"{{\"sessionCap\": {raw}}}");
       Assert.Equal(expected, new ConfigStore(h.Paths).Load().SessionCap); }

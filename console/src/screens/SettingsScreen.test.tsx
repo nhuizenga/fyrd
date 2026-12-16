@@ -93,7 +93,7 @@ it("session cap rejects 0 and saves 20", async () => {
   await userEvent.type(field, "0");
   await userEvent.click(screen.getByRole("button", { name: "Save session cap" }));
   expect(api.updateConfig).not.toHaveBeenCalled();
-  expect(screen.getByText("Enter a whole number from 1 to 100.")).toBeInTheDocument();
+  expect(screen.getByText("Enter a whole number from 1 to 1000.")).toBeInTheDocument();
   await userEvent.clear(field);
   await userEvent.type(field, "20");
   await userEvent.click(screen.getByRole("button", { name: "Save session cap" }));
