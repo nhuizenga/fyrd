@@ -156,9 +156,9 @@ function EnvironmentCard(_: CardProps) {
   };
 
   const saveCap = () => {
-    const n = parseWholeNumber(cap, 1, 100);
+    const n = parseWholeNumber(cap, 1, 1000);
     if (n === null) {
-      setCapError(rangeMessage(1, 100));
+      setCapError(rangeMessage(1, 1000));
       return;
     }
     setCapError(null);
